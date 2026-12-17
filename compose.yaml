@@ -1,0 +1,25 @@
+services:
+  live:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8170:8170"
+    environment:
+      ADMIN_KEY: ${ADMIN_KEY:?Generate ADMIN_KEY first}
+      EDITOR_KEY: ${EDITOR_KEY:-}
+      PLAYER_ORIGIN: ${PLAYER_ORIGIN:-}
+      ORIGIN: ${ORIGIN:-http://127.0.0.1:8170}
+      MAX_BYTES: ${MAX_BYTES:-2147483648}
+    volumes:
+      - database:/data
+      - ${MEDIA_PATH:-videos}:/media
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:8170/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  database:
+  videos:

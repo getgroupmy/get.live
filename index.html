@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GET.live</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f8;color:#16202c;font:15px/1.5 system-ui,sans-serif}
+header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{padding:16px 5%;background:white;border-bottom:1px solid #e3e6eb;justify-content:space-between}
+a{color:inherit;text-decoration:none}header a:first-child{font-size:24px;font-weight:900;letter-spacing:-1px}
+b,small{color:#1769aa}
+small{font-weight:700;letter-spacing:1px}
+main{width:min(90%,1420px);margin:32px auto}
+input,select,textarea,button,.btn{font:inherit;border:1px solid #dbe2e9;background:white;color:inherit;border-radius:10px;padding:10px 15px;max-width:100%}
+button,.btn{cursor:pointer;font-weight:600}
+button:hover,.btn:hover,.on{background:#1769aa;color:white;border-color:#1769aa}
+header input{width:min(46vw,560px);background:#f5f6f8;border-radius:25px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:26px 18px;margin:24px 0}
+.card,form,.box{display:block;background:white;border-radius:16px;border:1px solid #e3e6eb;overflow:hidden;overflow-wrap:anywhere}
+.card:hover{box-shadow:0 6px 20px #1232}
+.card div,form,.box{padding:18px}
+.box,form{margin:16px 0}
+form{max-width:740px}
+form input,textarea,select{display:block;width:100%;margin:5px 0 16px}
+input[type=checkbox]{display:inline;width:auto}
+img,video,iframe,.live{width:100%;aspect-ratio:16/9;object-fit:cover;background:#081727;display:block;border:0}
+video,iframe{object-fit:contain;border-radius:16px;max-height:72vh}
+.live,.hero{background:radial-gradient(circle at 85% 140%,#2dabe2,transparent 58%),linear-gradient(120deg,#071c36,#125c98);color:white}
+.hero{padding:clamp(24px,5vw,70px);border-radius:22px;margin-bottom:24px}
+.hero h1{font-size:clamp(32px,5vw,64px);letter-spacing:-.05em;margin:8px 0}
+.live{display:grid;place-items:center;font-weight:bold;letter-spacing:3px}
+h2,h3,p{margin:6px 0}p{white-space:pre-wrap;overflow-wrap:anywhere}
+.muted{color:#667085}.danger{color:#ad2732}.danger:hover{background:#ad2732}
+.watch{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:26px}
+aside .card{margin:14px 0}
+@media(max-width:820px){.watch{display:block}header input{order:3;width:100%}}
+</style>
+<header><a href="/">GET<b>.live</b></a><input id="search" type="search" placeholder="Search videos and channels" aria-label="Search"><a class="btn" href="/admin">Studio</a></header>
+<main>Loading…</main><script src="/app.js"></script></html>
