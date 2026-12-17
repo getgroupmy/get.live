@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 RUN npm install --ignore-scripts --no-audit --no-fund hls.js@1.6.13
 COPY app.js accounts.mjs streams.mjs server.mjs index.html ./
-RUN mkdir /data /media && chown node:node /data /media
+RUN mkdir -p /data /media && chown node:node /data /media
 ENV BIND=0.0.0.0 DATA=/data MEDIA=/media
 USER node
 EXPOSE 8170
