@@ -25,12 +25,30 @@ function publish(file,obj){
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const workers=['m4-1','m4-2']
 const fresh=(beat,now)=>beat&&Math.abs(now-beat.at)<60000
+// SMB clients may retain an older version of the fixed heartbeat.
+// Also publish immutable snapshots with new names, keeping two minutes.
+function snapshots(base,name){
+ const prefix=name+'.pulse-'
+ return fs.readdirSync(base).filter(f=>f.startsWith(prefix)&&/^\d{13}$/.test(f.slice(prefix.length))).sort().reverse()
+}
+export function heartbeat(base,name){
+ const fixed=read(join(base,name+'.heartbeat'))
+ try{
+  for(const file of snapshots(base,name)){
+   const at=Number(file.slice(-13))
+   if(at<=(fixed?.at||0))break
+   const shot=read(join(base,file))
+   if(shot?.at===at)return shot
+  }
+ }catch{}
+ return fixed
+}
 export function pool(sql,media){
  const base=join(media,'.workers')
  fs.mkdirSync(base,{recursive:true})
  const running=new Map()
  const status=()=>workers.map(name=>{
-  const beat=read(join(base,name+'.heartbeat'))
+  const beat=heartbeat(base,name)
   return {name,online:!!fresh(beat,Date.now()),video:running.get(name)?.id||null}
  })
  for(const name of workers)fs.rmSync(join(base,name+'.job'),{force:true})
@@ -38,7 +56,7 @@ export function pool(sql,media){
   for(const name of workers){
    const path=join(base,name)
    const current=running.get(name)
-   const beat=read(path+'.heartbeat')
+   const beat=heartbeat(base,name)
    if(current){
     const {id,key,started}=current
     const done=read(path+'.result')
@@ -74,11 +92,30 @@ export async function serve(name,media,encode,ready,once=false){
  if(!workers.includes(name))throw Error('Choose m4-1 or m4-2')
  const path=join(media,'.workers',name)
  let key=null
+ let previous=0,previousKey,cleanup=0
  const pulse=()=>{
   if(!ready())throw Error('Storage unavailable')
-  try{publish(path+'.heartbeat',{at:Date.now(),key})}
+  const at=Date.now()
+  try{
+   if(at-previous>=8000||previousKey!==key){
+    const base=join(media,'.workers')
+    const stamp=Math.max(previous+1,at)
+    fs.writeFileSync(path+'.pulse-'+stamp,JSON.stringify({at:stamp,key}),{flag:'wx'})
+    previous=stamp
+    previousKey=key
+    if(at-cleanup>=60000){
+     cleanup=at
+     for(const file of snapshots(base,name)){
+      if(Number(file.slice(-13))<at-120000){
+       try{fs.unlinkSync(join(base,file))}catch(e){if(e.code!=='ENOENT')console.warn(name,'pulse cleanup',e.code)}
+      }
+     }
+    }
+   }
+   publish(path+'.heartbeat',{at,key})
+  }
   catch(e){
-   if(!['EBUSY','EAGAIN'].includes(e.code))throw e
+   if(!['EBUSY','EAGAIN','EEXIST'].includes(e.code))throw e
    console.warn(name,'heartbeat busy, retrying on next pulse')
    return false
   }
