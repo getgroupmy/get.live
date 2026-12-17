@@ -5,14 +5,14 @@ const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replac
 const button=(label,action,target='',cls='')=>`<button class="${cls}" data-action="${action}" data-id="${esc(target)}">${esc(label)}</button>`
 async function post(path,body={},target=id){
  const r=await fetch('/'+path+'?id='+encodeURIComponent(target),{method:'POST',body:body instanceof File?body:JSON.stringify(body)})
- if(!r.ok)throw Error(({401:'Sign in with a valid key',403:'Permission denied. Check role and configured origin.',409:'Name already taken or resource busy.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
+ if(!r.ok)throw Error(({400:'Check all fields and password confirmation.',401:'Check your credentials and use a fresh authenticator code if enabled.',403:'Permission denied. Check role and configured origin.',409:'Name already taken or resource busy.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
  return r.json()
 }
 const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${v.format==='episode'?esc(v.series)+' · S'+v.season+' E'+v.episode+' · ':''}${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
 async function start(){
  const r=await fetch('/api?id='+encodeURIComponent(id))
- const {role,canLive,player,videos,comments,audit,name,users,lists,follows,progress,library}=await r.json()
- const admin=role==='admin', current=videos.find(v=>v.id===id)
+ const {role,owner,setupRequired,profile,canLive,player,videos,comments,audit,name,users,lists,follows,progress,library}=await r.json()
+ const admin=role==='admin'||role==='super', current=videos.find(v=>v.id===id)
  let category='',sort=params.get('tab')||'Latest',group=params.get('series')||'',saved=JSON.parse(localStorage.saved||'[]')
  search.hidden=studio
  const accountLink=document.createElement('a')
@@ -49,13 +49,33 @@ async function start(){
  }
  search.oninput=()=>{if(location.pathname==='/')home()}
  search.onkeydown=e=>{if(e.key==='Enter')location.href='/?q='+encodeURIComponent(search.value)}
+ const password='<label>Password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="At least 12 characters"></label><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" required></label>'
+ const identity='<label>Full name<input name="full" required maxlength="100" autocomplete="name"></label><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><label>Username<input name="name" required autocomplete="username" pattern="[a-z0-9_]{3,32}" placeholder="3–32 lowercase letters, digits or underscores"></label>'
+ const identifier='<label>Username or email<input name="name" autocomplete="username" required maxlength="254"></label>'
+ const code='<label>Authenticator code<input name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" placeholder="Only if two-factor authentication is enabled"></label>'
+ const currentPassword='<label>Current password<input name="current" type="password" required autocomplete="current-password"></label>'+(profile?.twoFactor?code:'')
+ const login=`<form id="login"><h2>Sign in</h2>${identifier}<label>Password<input name="password" type="password" required autocomplete="current-password"></label>${code}<label><input name="remember" type="checkbox"> Remember me for 30 days</label><br><button class="on">Sign in</button> <button type="button" data-action="passkey">Use passkey</button></form>
+ <details><summary>Forgot password?</summary><form id="recover">${identifier}<label>One-time recovery code<input name="recovery" type="password" required></label><p>This also removes your passkeys and authenticator.</p>${password}<button>Reset password</button></form></details>`
+ const key='<label>Administrator key<input name="key" type="password" autocomplete="off" required></label>'
+ const setup=`<form id="setup"><small>GET.LIVE STUDIO</small><h2>Create Super Admin</h2><p>Use the key from your Mac mini to set up the first administrator.</p>${key}${identity}${password}<button class="on">Create Super Admin</button></form>`
+ const staffForm=`<details><summary>Add staff account</summary><form id="staff">${identity}<label>Role<select name="access"><option>admin</option><option>editor</option><option>moderator</option></select></label>${password}<button>Create staff account</button></form></details>`
+ const security=`<form id="password"><h2>Change password</h2>${currentPassword}${password}<button>Update password</button></form>`+(profile?`<form id="security"><h2>Account security</h2><p>${esc(profile.full)} · ${esc(profile.email)}</p><p>Two-factor authentication is ${profile.twoFactor?'on':'off'} · ${profile.keys} passkeys</p>${currentPassword}<select name="action"><option value="${profile.twoFactor?'disable':'enable'}">${profile.twoFactor?'Disable':'Enable'} authenticator</option><option value="register">Add passkey</option><option value="clear">Remove all passkeys</option></select><button>Continue</button></form>`:'')
+ async function useKey(fields,register){
+   if(!window.PublicKeyCredential||!PublicKeyCredential.parseRequestOptionsFromJSON||!PublicKeyCredential.prototype.toJSON)throw Error('Use an updated browser on HTTPS or localhost for passkeys.')
+   const {options,ticket}=await post('passkey',{...fields,action:register?'register':'begin'})
+   const credential=register?await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(options)}):await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options)})
+   await post('passkey',{ticket,response:credential.toJSON(),action:register?'finishRegister':'finish',remember:fields.remember,code:fields.code})
+   location.href=register?'/account':'/admin'
+ }
  if(location.pathname==='/account'||(studio&&role==='viewer')){
   const fields='<label>Username<input required pattern="[a-z0-9_]{3,32}" name="name" placeholder="3–32 lowercase letters, numbers or underscores"></label><label>Password<input required minlength="12" type="password" name="password" placeholder="At least 12 characters"></label>'
-  main.innerHTML=role?'<section class="box"><h2>'+esc(name||role)+'</h2><p>'+role+'</p>'+(role==='viewer'?'<p>A Studio administrator can grant creator access.</p>':'<a href="/admin" class="btn">Open Studio</a> ')+button('Sign out','logout')+'</section>':'<form id="login"><h2>Sign in</h2>'+fields+'<button class="on">Sign in</button></form><form id="signup"><h2>Create account</h2>'+fields+'<button>Register</button></form>'
+  main.innerHTML=role?'<section class="box"><h2>'+esc(name||role)+'</h2><p>'+role+'</p>'+(role==='viewer'?'<p>A Studio administrator can grant creator access.</p>':'<a href="/admin" class="btn">Open Studio</a> ')+button('Sign out','logout')+'</section>'+(name?security:''):login+'<form id="signup"><h2>Create viewer account</h2>'+fields+'<button>Register</button></form>'
  }else if(studio){
-  if(!role)main.innerHTML='<form id="login"><h2>GET<b>.live</b> Studio</h2><label>Admin or editor key<input required type="password" name="key"></label><button class="on">Sign in</button></form>'
+  if(!role)main.innerHTML='<section class="auth">'+(setupRequired?setup:'<h2>GET<b>.live</b> Studio</h2>'+login)+'<details><summary>Emergency or editor key</summary><form id="loginKey">'+key+'<button>Use key</button></form></details></section>'
+  else if(role==='moderator')main.innerHTML='<h2>Moderation</h2>'+button('Sign out','logout')+comments.map(c=>'<div class="box"><p>'+esc(c.body)+'</p>'+(c.approved?'':button('Approve','approve',c.id))+button('Remove','remove',c.id)+'</div>').join('')
   else{
-   main.innerHTML=`<nav><h2>Studio · ${role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
+   main.innerHTML=`<nav><h2>Studio · ${role==='super'?'Super Admin':role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
+   if(owner)main.innerHTML+=setupRequired?setup:staffForm
    if(current||params.has('new')){
     const v=current||{}
     main.innerHTML+=`<form id="save"><h2>${current?'Edit details':'New live stream'}</h2>${['title','channel','category'].map(k=>`<label>${k}<input required name="${k}" maxlength="${k==='title'?120:k==='channel'?60:40}" value="${esc(v[k])}"></label>`).join('')}
@@ -67,7 +87,7 @@ async function start(){
     main.innerHTML+=`<section class="box"><h2>${videos.length} titles · ${videos.filter(v=>v.status==='draft').length} drafts · ${videos.reduce((a,v)=>a+v.views,0)} views</h2></section>
     <form id="upload"><label>Upload a draft · MP4 (H.264 / AAC)<input name="file" required type="file" accept="video/mp4"></label><button class="on">Upload video</button></form>
     ${videos.filter(v=>role!=='creator'||v.owner===name).map(v=>`<div class="box row"><small>${v.status} · ${v.kind} · ${v.job}</small><strong>${esc(v.title)}</strong> ${v.views} views <a class="btn" href="/watch?id=${v.id}">Preview</a>${admin||v.status==='draft'?'<a class="btn" href="/admin?id='+v.id+'">Edit</a>':''}${admin&&v.job==='failed'?button('Retry','retry',v.id):''}${admin&&v.kind==='live'?'<code>/ingest?id='+v.id+'</code>':''}${admin?button('Delete','delete',v.id,'danger'):''}</div>`).join('')}
-    ${admin?'<h2>Accounts</h2>'+(library?button('Scan library','scan'):'')+users.map(u=>'<div class="box row">'+esc(u.name)+' · '+u.access+' '+['viewer','creator','blocked'].filter(x=>x!==u.access).map(x=>button(x,'access',u.name)).join('')+'</div>').join(''):''}
+    ${admin?'<h2>Accounts</h2>'+(library?button('Scan library','scan'):'')+users.map(u=>'<div class="box row">'+esc(u.name)+' · '+u.access+' '+(u.access==='super'||u.name===name?[]:u.managed?(owner?['admin','editor','moderator','blocked']:[]):['viewer','creator','blocked']).filter(x=>x!==u.access).map(x=>button(x,'access',u.name)).join('')+'</div>').join(''):''}
     ${admin?'<h2>Moderation</h2>'+comments.map(c=>`<div class="box"><b>${esc(videos.find(v=>v.id===c.video)?.title)}</b><p>${esc(c.body)}</p>${c.approved?'':button('Approve','approve',c.id)} ${button('Remove','remove',c.id)}</div>`).join('')+'<details><summary>Recent activity</summary>'+audit.map(a=>`<p>${new Date(a.at).toLocaleString()} · ${a.role} · ${a.action} · ${esc(a.target)}</p>`).join('')+'</details>':''}`
    }
   }
@@ -120,6 +140,7 @@ async function start(){
  main.onclick=async e=>{
   const {action,id:target}=e.target.dataset
   try{
+   if(action==='passkey'){const f=new FormData(e.target.form);await useKey({remember:f.get('remember'),code:f.get('code')},false);return}
    if(action==='access'){await post('access',{access:e.target.textContent},target);location.reload()}
    if(action==='retry'||action==='scan'){await post(action,{},target);location.reload()}
    if(action==='follow'){await post('follow',{remove:follows.includes(current.channel)});location.reload()}
@@ -147,7 +168,18 @@ async function start(){
   btn.disabled=true;btn.textContent='Working…'
   try{
    if(form.id==='save')fields.status||='draft'
-   const result=await post(form.id,fields.file||fields)
+   if(fields.confirm!==undefined&&fields.password!==fields.confirm)throw Error('Passwords must match.')
+   if(fields.action==='register'){await useKey(fields,true);return}
+   const result=await post(form.id==='loginKey'?'login':form.id,fields.file||fields)
+   if(result.recovery){
+    main.innerHTML=`<section class="box auth"><h2>Save the recovery code</h2><p>Store this one-time code in a password manager. It replaces any previous code for this account.</p><p><code>${esc(result.recovery)}</code></p><br><a class="btn on" href="/admin">Continue to Studio</a></section>`
+    return
+   }
+   if(result.secret){
+    main.innerHTML=`<form id="security"><h2>Connect your authenticator</h2><p>Enter this setup key manually as a time-based account in your authenticator.</p><p><code>${result.secret}</code></p><input type="hidden" name="ticket" value="${result.ticket}"><input type="hidden" name="action" value="confirm">${code}<button>Confirm and sign out</button></form>`
+    return
+   }
+   if(['password','security','recover'].includes(form.id)){location.href='/account';return}
    if(form.id==='comment'){form.reset();alert('Submitted for review')}
    else if(location.pathname==='/account')location.href='/'
    else location.href=form.id==='upload'?'/admin?id='+result.id:'/admin'

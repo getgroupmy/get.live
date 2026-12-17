@@ -1,3 +1,4 @@
+import {studio} from './studio.mjs'
 import {streams} from './streams.mjs'
 import {setup,account} from './accounts.mjs'
 import {join,basename} from 'node:path'
@@ -27,6 +28,11 @@ function check(ok,status=400){if(!ok) throw Object.assign(Error(),{status})}
 const hash=v=>createHash('sha256').update(String(v)).digest()
 const run=promisify(execFile)
 setup(db)
+const auth=studio(db,sql,check,hash,origin)
+function revoke(username){
+ for(const [key,s] of sessions)if(s.name===username)sessions.delete(key)
+ sql('DELETE FROM remembered WHERE name=?').run(username)
+}
 const worker=streams(sql,media,check)
 const catalog='SELECT v.*,d.owner,d.format,d.series,d.season,d.episode,d.job FROM videos v JOIN details d ON d.video=v.id'
 let busy=false
@@ -89,9 +95,9 @@ const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,origin), path=url.pathname, segment=/^\/hls\/([a-f0-9-]+)\/((?:index|[0-9]+)\.(?:m3u8|ts))$/.exec(path), id=segment?.[1]||url.searchParams.get('id')||''
   const bearer=req.headers.authorization?.match(/^Bearer ([a-f0-9-]+)$/)?.[1]
   const sessionId=bearer||req.headers.cookie?.match(/(?:^|; *)live=([a-f0-9-]+)/)?.[1]
-  const session=sessions.get(sessionId)
+  const session=sessions.get(sessionId)||(sessionId&&sql("SELECT name,access AS role,until FROM remembered JOIN accounts USING(name) WHERE token=? AND access!='blocked'").get(hash(sessionId)))
   const role=session?.until>Date.now()?session.role:null
-  const admin=role==='admin', staff=admin||role==='editor', name=role?session.name:null
+  const owner=role==='super'||(role==='admin'&&!session.name), admin=owner||role==='admin',moderate=admin||role==='moderator', staff=admin||role==='editor', name=role?session.name:null
   const creator=role==='creator'
   res.setHeader('Cache-Control','private, no-store')
   res.setHeader('X-Content-Type-Options','nosniff')
@@ -122,15 +128,16 @@ const server=http.createServer(async(req,res)=>{
       res.setHeader('Content-Type',path==='/app.js'?'text/javascript':'text/html; charset=utf-8')
       return res.end(fs.readFileSync(path==='/app.js'?'app.js':'index.html'))
     }
-    if(path==='/api'||path==='/v1/catalog')return json({role,name,player,canLive:!!player||env.INGEST_KEY?.length>=24,
+    if(path==='/api'||path==='/v1/catalog')return json({role,name,player,owner,setupRequired:!auth.initialized(),
+      profile:name&&auth.find(name)?.email?{full:auth.find(name).full,email:auth.find(name).email,twoFactor:!!auth.find(name).secret,keys:sql('SELECT COUNT(*) AS n FROM credentials WHERE name=?').get(name).n}:null,canLive:!!player||env.INGEST_KEY?.length>=24,
       videos:sql(catalog+" WHERE v.status='public' OR ? OR d.owner=? ORDER BY featured DESC,created DESC").all(staff?1:0,creator?name:null).map(worker.info),
       follows:sql('SELECT channel FROM follows WHERE name=?').all(name).map(x=>x.channel),
       lists:sql("SELECT list,video FROM shelf JOIN videos ON videos.id=video WHERE name=? AND status='public' ORDER BY shelf.rowid").all(name),
       progress:sql("SELECT video,seconds FROM progress JOIN videos ON videos.id=video WHERE name=? AND status='public' ORDER BY progress.rowid DESC").all(name),
-      users:admin?sql('SELECT name,access FROM accounts').all():[],
+      users:admin?sql('SELECT name,access,EXISTS(SELECT 1 FROM profiles WHERE profiles.name=accounts.name) AS managed FROM accounts').all():[],
       library:admin&&!!env.LIBRARY,
-      comments:sql('SELECT * FROM comments WHERE (approved=1 AND video=?) OR ? ORDER BY rowid DESC').all(visible?id:'',staff?1:0),
-      audit:admin?sql('SELECT * FROM audit ORDER BY rowid DESC LIMIT 50').all():[]})
+      comments:sql('SELECT * FROM comments WHERE (approved=1 AND video=?) OR ? ORDER BY rowid DESC').all(visible?id:'',moderate?1:0),
+      audit:owner?sql('SELECT * FROM audit ORDER BY rowid DESC LIMIT 50').all():[]})
     check(visible && video.kind==='video' && ['/media','/poster'].includes(path),404)
     const poster=path==='/poster', file=media+'/'+id+(poster?'.jpg':'.mp4')
     const size=fs.statSync(file).size
@@ -156,7 +163,7 @@ const server=http.createServer(async(req,res)=>{
     check(staff||creator,401)
     const uid=randomUUID()
     await upload(req,uid)
-    draft(uid,'Untitled',name||null)
+    draft(uid,'Untitled',creator?name:null)
     audit('upload',uid)
     return json({id:uid})
   }
@@ -165,26 +172,88 @@ const server=http.createServer(async(req,res)=>{
   for await(const part of req){raw+=part;check(raw.length<=16000,413)}
   const b=JSON.parse(raw||'{}')
   function field(name,max,min=1){const s=b[name]?.trim();check(s?.length>=min&&s.length<=max);return s}
-  if(['/login','/signup','/v1/session'].includes(path)){
-    limit(10)
-    const username=b.name?field('name',32).toLowerCase():null
-    const user=username?await account(sql,check,username,field('password',128,12),path==='/signup'):path==='/login'&&['admin','editor'].find(r=>env[r.toUpperCase()+'_KEY'] && timingSafeEqual(hash(b.key),hash(env[r.toUpperCase()+'_KEY'])))
-    check(user,401)
+  const log=(action,actor)=>sql('INSERT INTO audit VALUES(?,?,?,?)').run(Date.now(),actor||'anonymous',action,'')
+  function issue(user,username,extra={}){
     const token=randomUUID()
-    sessions.set(token,{role:user,name:username,until:Date.now()+28800000})
-    if(path==='/v1/session')return json({token,expiresIn:28800})
-    res.setHeader('Set-Cookie','live='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+(origin.startsWith('https:')?'; Secure':''))
+    const remember=!!(username&&b.remember&&path!=='/v1/session')
+    const seconds=remember?2592000:28800
+    const until=Date.now()+seconds*1000
+    if(remember)sql('INSERT INTO remembered VALUES(?,?,?)').run(hash(token),username,until)
+    else sessions.set(token,{role:user,name:username,until})
+    log(username?'Sign in':'Emergency key sign in',username||user)
+    if(path==='/v1/session')return json({token,expiresIn:seconds})
+    res.setHeader('Set-Cookie','live='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+seconds+(origin.startsWith('https:')?'; Secure':''))
+    return json({ok:true,...extra})
+  }
+  const validKey=()=>typeof b.key==='string'&&timingSafeEqual(hash(b.key),hash(env.ADMIN_KEY))
+  if(path==='/setup'||path==='/staff'){
+    limit(10)
+    const first=path==='/setup'
+    if(first){check(validKey(),403);check(!auth.initialized(),409)}
+    else check(owner&&auth.initialized()&&['admin','editor','moderator'].includes(b.access),403)
+    const result=await auth.create(b,first?'super':b.access)
+    if(first){
+      log('Created Super Admin',result.name)
+      return issue('super',result.name,result)
+    }
+    audit('Created '+b.access,result.name)
+    return json(result)
+  }else if(path==='/password'||path==='/recover'){
+    limit(8)
+    const reset=path==='/recover'
+    const row=auth.find(reset?field('name',254).toLowerCase():name)
+    check(row&&row.access!=='blocked',401)
+    const result=await auth.change(row,b,reset)
+    revoke(row.name)
+    log(reset?'Password recovered':'Password changed',row.name)
+    return json(result)
+  }else if(path==='/security'){
+    limit(10)
+    const result=await auth.security(auth.find(name),b,sessionId)
+    if(!result.ticket){audit('Security settings changed',name);revoke(name)}
+    return json(result)
+  }else if(path==='/passkey'){
+    limit(20)
+    const result=await auth.passkey(b,auth.find(name),sessionId).catch(e=>{check(false,e.status||401)})
+    if(result.user)return issue(result.user.access,result.user.name)
+    if(!result.options)audit('Passkey added',name)
+    return json(result)
+  }else if(['/login','/signup','/v1/session'].includes(path)){
+    limit(15)
+    try{
+      if(path==='/signup'){
+        const username=field('name',32).toLowerCase()
+        return issue(await account(sql,check,username,field('password',128,12),true),username)
+      }
+      if(b.name){
+        const row=auth.find(field('name',254).toLowerCase())
+        await auth.verify(row,field('password',128,12))
+        auth.factor(row,b.code)
+        return issue(row.access,row.name)
+      }
+      check(path==='/login',401)
+      if(validKey())return issue('admin',null)
+      check(env.EDITOR_KEY&&timingSafeEqual(hash(b.key),hash(env.EDITOR_KEY)),401)
+      return issue('editor',null)
+    }catch(e){log('Failed sign in',typeof b.name==='string'&&/^[a-z0-9_]{3,32}$/.test(b.name)?b.name:null);throw e}
   }else if(path==='/view'||path==='/comment'){
     check(visible,404)
     if(path==='/view')sql('UPDATE videos SET views=views+1 WHERE id=?').run(id)
     else {limit(20);sql('INSERT INTO comments VALUES(?,?,?,0)').run(randomUUID(),id,field('body',500))}
   }else{
     check(role,401)
-    if(path==='/logout')sessions.delete(sessionId)
+    if(path==='/logout'){
+      sessions.delete(sessionId)
+      sql('DELETE FROM remembered WHERE token=?').run(hash(sessionId))
+      res.setHeader('Set-Cookie','live=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+      log('Signed out',name||role)
+    }
     else if(path==='/access'){
-      check(admin && ['viewer','creator','blocked'].includes(b.access),403)
+      const target=auth.find(id)
+      check(admin&&target&&target.name===id&&target.access!=='super'&&id!==name,403)
+      check(target.email?owner&&['admin','editor','moderator','blocked'].includes(b.access):['viewer','creator','blocked'].includes(b.access),403)
       check(sql('UPDATE accounts SET access=? WHERE name=?').run(b.access,id).changes,404)
-      for(const [token,s] of sessions)if(s.name===id)sessions.delete(token)
+      revoke(id)
       audit('access '+b.access)
     }else if(path==='/scan'){check(admin&&env.LIBRARY,403);scan()}
     else if(path==='/retry'){
@@ -200,7 +269,7 @@ const server=http.createServer(async(req,res)=>{
       }
     }
     else if(path==='/moderate'){
-      check(admin,403)
+      check(moderate,403)
       sql(b.approve?'UPDATE comments SET approved=1 WHERE id=?':'DELETE FROM comments WHERE id=?').run(id)
       audit(b.approve?'approve':'remove comment')
     }else if(path==='/delete'){

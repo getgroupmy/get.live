@@ -11,7 +11,7 @@ From a fresh checkout with Docker Compose, create .env once. Keep the three rand
     docker compose up -d --build
     docker compose ps
 
-Open http://127.0.0.1:8170/admin on the host. Sign in with ADMIN_KEY, upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. One upload at a time, 2 GiB default MAX_BYTES. An upstream proxy can impose a smaller limit or shorter timeout. Resumable upload is not included. Adaptive HLS becomes available after encoding. Use fast-start MP4 for quicker playback.
+Open http://127.0.0.1:8170/admin on the host. Complete Create Super Admin using ADMIN_KEY, save the recovery code and upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. One upload at a time, 2 GiB default MAX_BYTES. An upstream proxy can impose a smaller limit or shorter timeout. Resumable upload is not included. Adaptive HLS becomes available after encoding. Use fast-start MP4 for quicker playback.
 
 ## Hosts and storage
 
@@ -64,3 +64,13 @@ Set remove to true to unsubscribe or remove a playlist entry. Use zero seconds o
 Node 24, FFmpeg, OpenSSL and a free local port 8170 are required. Run bash test.sh for disposable API tests. Run bash test.sh browser with Python Playwright and its Chromium installed for UI checks. No production data required. Before public rollout, review storage quotas, upload processing isolation, individual credentials, monitoring and recovery. Views are approximate playback events, not unique viewers.
 
 Run node ladder.mjs to encode a synthetic 4K clip and probe all six HLS variants. Run node render.mjs for view template checks. For local non-Docker browser playback install hls.js@1.6.13 in the application directory. The Docker build installs it automatically.
+
+## Studio authentication upgrade
+
+Back up .env and the database volume before upgrading. Keep the same checkout and Docker Compose project. Run git pull --ff-only followed by bash mac-mini.sh. The migration adds tables on startup and retains existing accounts, titles and volumes. Never delete the volumes to reset authentication.
+
+1. Open /admin. The first account requires ADMIN_KEY, a full name, a unique lowercase username, email and a password of 12–128 characters. Use a new username even if you already have a viewer account. Subsequent sign-ins accept username or email. Email is a login identifier only.
+2. Save the one-time recovery code securely. Forgot password accepts the username or email and recovery code, resets authenticators, signs out existing sessions and generates a new code. Changing a password also rotates the recovery code. No email service is needed.
+3. In Studio use Add staff account for additional admins, editors or moderators. Give each person their credentials privately. Have them change their password to rotate their recovery code. Administrators manage ordinary viewers and creators. Only the owner or emergency key can manage staff. The owner cannot be demoted. Login events appear under Recent activity.
+4. Open /account to change passwords or configure account security. For TOTP enter the displayed secret into an authenticator, then confirm a six-digit code. Wait for the next code before signing in. Enabled TOTP applies to both passwords and passkeys. Passkeys require HTTPS, a compatible WebAuthn JSON browser and a valid domain. Enroll on the final domain, not a numeric IP. For native Node deployments install @simplewebauthn/server@13 alongside hls.js.
+5. Remember me persists a revocable token for 30 days. Normal sessions last eight hours or until restart. Protect backups because they include authenticator secrets. Keep ADMIN_KEY offline as an emergency credential with full access independent of personal MFA. Keep the legacy EDITOR_KEY private or remove it when no longer needed. Staff can sign in with their credentials using /admin even if the standard viewer form is used elsewhere.

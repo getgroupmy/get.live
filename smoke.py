@@ -11,8 +11,11 @@ with sync_playwright() as pw:
     page.on('dialog',lambda d: (print(d.message),d.accept()))
     public=browser.new_context(viewport={'width':390,'height':844})
     page.goto(base+'/admin')
-    page.fill('[name=key]',os.environ['ADMIN_KEY'])
-    page.click('button')
+    page.fill('#setup [name=key]',os.environ['ADMIN_KEY'])
+    for k,v in dict(full='Test Owner',name='chief',email='owner@example.test',password='temporary password',confirm='temporary password').items():
+        page.fill(f'#setup [name={k}]',v)
+    page.click('#setup button')
+    page.click('text=Continue to Studio')
     page.set_input_files('[name=file]','/tmp/test.mp4')
     page.click('#upload button')
     page.fill('[name=title]','Test <video>')
