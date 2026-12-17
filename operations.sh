@@ -51,18 +51,22 @@ backup(){
  date +%F > "$state/last-backup"
  echo "Verified backup: $final"
 }
-worker_app(){
- local app="$1" role="$2"
+service_app(){
+ local app="$1" role="$2" title="GET.live Worker" purpose="Read and encode GET.live media and write worker status on Synology GETLIVE."
+ if [ "$role" = supervise ]; then
+  title="GET.live Supervisor"
+  purpose="Verify Synology GETLIVE storage and save database backups before deployment and on schedule."
+ fi
  if [ -x "$app/Contents/MacOS/GetLiveWorker" ] && /usr/bin/codesign --verify "$app"; then return 0; fi
  mkdir -p "$app/Contents/MacOS"
  cat > "$app/Contents/Info.plist" <<INFO
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>link.getcdn.live.worker.$role</string>
 <key>CFBundleExecutable</key><string>GetLiveWorker</string>
-<key>CFBundleName</key><string>GET.live Worker</string>
+<key>CFBundleName</key><string>$title</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
-<key>NSNetworkVolumesUsageDescription</key><string>Read and encode GET.live media and write worker status on Synology GETLIVE.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>$purpose</string>
 </dict></plist>
 INFO
  /usr/bin/xcrun clang -fobjc-arc -framework Cocoa -x objective-c -o "$app/Contents/MacOS/GetLiveWorker" - <<'OBJC'
@@ -78,7 +82,8 @@ int main(void) {
   [logFile seekToEndOfFile];
   NSTask *task = [NSTask new];
   task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
-  task.arguments = @[[home stringByAppendingString:@"/.getlive-worker/operations.sh"], role];
+  NSString *script = [role isEqualToString:@"supervise"] ? @"/get.live/operations.sh" : @"/.getlive-worker/operations.sh";
+  task.arguments = @[[home stringByAppendingString:script], role];
   task.standardOutput = logFile;
   task.standardError = logFile;
   task.standardInput = [NSFileHandle fileHandleWithNullDevice];
@@ -102,12 +107,16 @@ agent(){
  mkdir -p "$HOME/Library/LaunchAgents"
  [[ "$repo$state" != *'&'* && "$repo$state" != *'<'* ]] || fail 'Unsupported path'
  local args="<string>/bin/bash</string><string>$repo/operations.sh</string><string>$1</string>"
- if [[ "$1" = m4-[12] ]]; then
+ if [[ "$1" = m4-[12] || "$1" = supervise ]]; then
   local app="$state/GET.live Worker $1.app"
+  if [ "$1" = supervise ]; then
+   [ "$repo" -ef "$HOME/get.live" ] || fail 'Run supervisor from ~/get.live'
+   app="$state/GET.live Supervisor.app"
+  fi
   touch "$state/$1.log"
-  worker_app "$app" "$1"
+  service_app "$app" "$1"
   args="<string>/usr/bin/open</string><string>-W</string><string>$app</string>"
-  echo "Approve GET.live Worker network access on this Mac's desktop if prompted."
+  echo "Approve GET.live network access on this Mac's desktop if prompted."
  fi
  cat > "$file" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -165,6 +174,24 @@ case "${1:-}" in
   agent supervise
   echo "M6 automation installed"
   ;;
+ repair-supervisor)
+  mainhost
+  healthy || fail 'Check local API first'
+  rm -f "$state/supervisor-ok"
+  touch "$state/check-backup"
+  echo 0 > "$state/poll"
+  stamp=$(mktemp "$state/check.XXXXXX")
+  trap 'rm -f "$stamp"' EXIT
+  agent supervise
+  for i in {1..120}; do
+   if [ "$state/supervisor-ok" -nt "$stamp" ]; then
+    echo "PASS: Background NAS access, backup and Git update check succeeded"
+    exit 0
+   fi
+   sleep 2
+  done
+  fail "Supervisor unverified. Check $state/supervise.log"
+  ;;
  supervise)
   mainhost
   if ! healthy; then
@@ -176,11 +203,34 @@ case "${1:-}" in
    fi
   fi
   if [ "$(date +%H)" -ge 3 ] && [ "$(cat "$state/last-backup" 2>/dev/null || true)" != "$(date +%F)" ]; then backup; fi
+  if [ -f "$state/check-backup" ]; then
+   backup
+   rm -f "$state/check-backup"
+  fi
   now=$(date +%s)
   if [ $((now-$(cat "$state/poll" 2>/dev/null || echo 0))) -ge 300 ]; then
    echo "$now" > "$state/poll"
    deploy
+   touch "$state/supervisor-ok"
   fi
+  ;;
+ pulses)
+  mainhost
+  docker compose exec -T live node -e '
+   const fs=require("fs"), last={}
+   let count=0
+   function sample(){
+    for(const name of ["m4-1","m4-2"]){
+     try{
+      const {at,key}=JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat"))
+      const age=Math.round((Date.now()-at)/1000)
+      console.log(name,"age",age+"s",count?(at>last[name]?"advanced":"unchanged"):"baseline",key?"busy":"idle")
+      last[name]=at
+     }catch(e){console.log(name,e.code||"invalid heartbeat")}
+    }
+    if(++count<5)setTimeout(sample,15000)
+   }
+   sample()'
   ;;
  status)
   mainhost
