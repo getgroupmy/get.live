@@ -5,6 +5,19 @@ import {setTimeout as sleep} from 'node:timers/promises'
 
 const read=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return null}}
 function publish(file,obj){
+ // Each worker owns its heartbeat and result. SMB may refuse to rename
+ // over a file being read by the coordinator. Overwrite one padded record
+ // without truncating it first. Old compact JSON records fit in this slot.
+ if(file.endsWith('.heartbeat')||file.endsWith('.result')){
+  const record=Buffer.from(JSON.stringify(obj).padEnd(128))
+  if(record.length!==128)throw Error('Worker record too large')
+  const {O_WRONLY,O_CREAT,O_NOFOLLOW}=fs.constants
+  const fd=fs.openSync(file,O_WRONLY|O_CREAT|O_NOFOLLOW,0o600)
+  try{
+   if(fs.writeSync(fd,record,0,record.length,0)!==record.length)throw Error('Short worker record write')
+  }finally{fs.closeSync(fd)}
+  return
+ }
  const tmp=file+'.'+randomUUID()
  fs.writeFileSync(tmp,JSON.stringify(obj),{flag:'wx'})
  fs.renameSync(tmp,file)
@@ -63,12 +76,22 @@ export async function serve(name,media,encode,ready,once=false){
  let key=null
  const pulse=()=>{
   if(!ready())throw Error('Storage unavailable')
-  publish(path+'.heartbeat',{at:Date.now(),key})
+  try{publish(path+'.heartbeat',{at:Date.now(),key})}
+  catch(e){
+   if(!['EBUSY','EAGAIN'].includes(e.code))throw e
+   console.warn(name,'heartbeat busy, retrying on next pulse')
+   return false
+  }
+  return true
  }
  const timer=setInterval(pulse,10000)
  try{
   do{
-   pulse()
+   if(!pulse()){
+    if(once)return
+    await sleep(4000)
+    continue
+   }
    const job=read(path+'.job')
    if(job&&uuid.test(job.id)&&uuid.test(job.key)&&read(path+'.result')?.key!==job.key&&Math.abs(Date.now()-job.started)<86400000){
     key=job.key
