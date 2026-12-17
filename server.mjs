@@ -140,7 +140,7 @@ const server=http.createServer(async(req,res)=>{
       res.setHeader('Content-Type',path==='/app.js'?'text/javascript':'text/html; charset=utf-8')
       return res.end(fs.readFileSync(path==='/app.js'?'app.js':'index.html'))
     }
-    if(path==='/api'||path==='/v1/catalog')return json({role,name,player,owner,setupRequired:!auth.initialized(),
+    if(path==='/api'||path==='/v1/catalog')return json({role,name,player,owner,workers:owner?worker.workers():[],setupRequired:!auth.initialized(),
       profile:name&&auth.find(name)?.email?{full:auth.find(name).full,email:auth.find(name).email,twoFactor:!!auth.find(name).secret,keys:sql('SELECT COUNT(*) AS n FROM credentials WHERE name=?').get(name).n}:null,canLive:!!player||env.INGEST_KEY?.length>=24,
       videos:sql(catalog+" WHERE v.status='public' OR ? OR d.owner=? ORDER BY featured DESC,created DESC").all(staff?1:0,creator?name:null).map(worker.info),
       follows:sql('SELECT channel FROM follows WHERE name=?').all(name).map(x=>x.channel),

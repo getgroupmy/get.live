@@ -11,7 +11,7 @@ async function post(path,body={},target=id){
 const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${v.format==='episode'?esc(v.series)+' · S'+v.season+' E'+v.episode+' · ':''}${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
 async function start(){
  const r=await fetch('/api?id='+encodeURIComponent(id))
- const {role,owner,setupRequired,profile,canLive,player,videos,comments,audit,name,users,lists,follows,progress,library}=await r.json()
+ const {role,owner,workers=[],setupRequired,profile,canLive,player,videos,comments,audit,name,users,lists,follows,progress,library}=await r.json()
  const admin=role==='admin'||role==='super', current=videos.find(v=>v.id===id)
  let category='',sort=params.get('tab')||'Latest',group=params.get('series')||'',saved=JSON.parse(localStorage.saved||'[]')
  search.hidden=studio
@@ -76,6 +76,7 @@ async function start(){
   else{
    main.innerHTML=`<nav><h2>Studio · ${role==='super'?'Super Admin':role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
    if(owner)main.innerHTML+=setupRequired?setup:staffForm
+   if(owner&&workers.length)main.innerHTML+='<section class="box row"><b>Encoding workers</b>'+workers.map(w=>esc(w.name)+" · "+(w.online?(w.video?"Encoding":"Online"):"Offline")).join(" | ")+"</section>"
    if(current||params.has('new')){
     const v=current||{}
     main.innerHTML+=`<form id="save"><h2>${current?'Edit details':'New live stream'}</h2>${['title','channel','category'].map(k=>`<label>${k}<input required name="${k}" maxlength="${k==='title'?120:k==='channel'?60:40}" value="${esc(v[k])}"></label>`).join('')}

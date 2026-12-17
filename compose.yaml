@@ -10,6 +10,7 @@ services:
       MAX_HEIGHT: ${MAX_HEIGHT:-2160}
       LIBRARY: /library
       NAS_ID: ${NAS_ID:-}
+      WORKER_POOL: ${WORKER_POOL:-0}
       EDITOR_KEY: ${EDITOR_KEY:-}
       PLAYER_ORIGIN: ${PLAYER_ORIGIN:-}
       ORIGIN: ${ORIGIN:-http://127.0.0.1:8170}
