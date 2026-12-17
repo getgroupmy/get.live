@@ -76,7 +76,26 @@ async function start(){
   else{
    main.innerHTML=`<nav><h2>Studio · ${role==='super'?'Super Admin':role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
    if(owner)main.innerHTML+=setupRequired?setup:staffForm
-   if(owner&&workers.length)main.innerHTML+='<section class="box row"><b>Encoding workers</b>'+workers.map(w=>esc(w.name)+" · "+(w.online?(w.video?"Encoding":"Online"):"Offline")).join(" | ")+"</section>"
+   if(owner&&workers.length){
+    const summary=list=>list.map(w=>w.name+' · '+(w.online?(w.video?'Encoding':'Online'):'Offline')).join(' | ')
+    main.innerHTML+='<section class="box row"><b>Encoding workers</b> <span id="workerStatus" role="status">'+esc(summary(workers))+'</span></section>'
+    let pending=false
+    async function refreshWorkers(){
+     const panel=document.getElementById('workerStatus')
+     if(!panel||document.hidden||pending)return
+     pending=true
+     try{
+      const response=await fetch('/api',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+      if(!response.ok)throw Error()
+      const data=await response.json()
+      if(!data.owner||!data.workers?.length)throw Error()
+      panel.textContent=summary(data.workers)
+     }catch{panel.textContent='Status unavailable · retrying'}
+     finally{pending=false}
+    }
+    setInterval(refreshWorkers,15000)
+    document.addEventListener('visibilitychange',refreshWorkers)
+   }
    if(current||params.has('new')){
     const v=current||{}
     main.innerHTML+=`<form id="save"><h2>${current?'Edit details':'New live stream'}</h2>${['title','channel','category'].map(k=>`<label>${k}<input required name="${k}" maxlength="${k==='title'?120:k==='channel'?60:40}" value="${esc(v[k])}"></label>`).join('')}
