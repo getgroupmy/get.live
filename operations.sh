@@ -16,7 +16,10 @@ ensure(){
   /usr/bin/osascript -e 'with timeout of 45 seconds' -e 'mount volume "smb://192.168.68.25/GETLIVE"' -e 'end timeout'
  fi
  mounted || fail "GETLIVE SMB unavailable. Open smb://192.168.68.25/GETLIVE and save the login in Keychain."
- [ ! -L "$nas/media" ] && [ "$(cat "$nas/media/.getlive-id")" = "$NAS_ID" ] || fail "Wrong media share"
+ local marker
+ [ ! -L "$nas/media" ] || fail "Unexpected media symlink"
+ marker=$(cat "$nas/media/.getlive-id") || fail "Cannot read media identity. Check Network Volumes access and SMB permissions."
+ [ "$marker" = "$NAS_ID" ] || fail "Wrong media share"
 }
 mainhost(){
  NAS_ID=$(sed -n 's/^NAS_ID=//p' .env)
@@ -48,15 +51,69 @@ backup(){
  date +%F > "$state/last-backup"
  echo "Verified backup: $final"
 }
+worker_app(){
+ local app="$1" role="$2"
+ if [ -x "$app/Contents/MacOS/GetLiveWorker" ] && /usr/bin/codesign --verify "$app"; then return 0; fi
+ mkdir -p "$app/Contents/MacOS"
+ cat > "$app/Contents/Info.plist" <<INFO
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>link.getcdn.live.worker.$role</string>
+<key>CFBundleExecutable</key><string>GetLiveWorker</string>
+<key>CFBundleName</key><string>GET.live Worker</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>NSNetworkVolumesUsageDescription</key><string>Read and encode GET.live media and write worker status on Synology GETLIVE.</string>
+</dict></plist>
+INFO
+ /usr/bin/xcrun clang -fobjc-arc -framework Cocoa -x objective-c -o "$app/Contents/MacOS/GetLiveWorker" - <<'OBJC'
+#import <Cocoa/Cocoa.h>
+int main(void) {
+ @autoreleasepool {
+  [NSApplication sharedApplication];
+  NSString *role = NSBundle.mainBundle.bundleIdentifier.pathExtension;
+  NSString *home = NSHomeDirectory();
+  NSString *path = [home stringByAppendingFormat:@"/.getlive-ops/%@.log", role];
+  NSFileHandle *logFile = [NSFileHandle fileHandleForWritingAtPath:path];
+  if (!logFile) return 1;
+  [logFile seekToEndOfFile];
+  NSTask *task = [NSTask new];
+  task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+  task.arguments = @[[home stringByAppendingString:@"/.getlive-worker/operations.sh"], role];
+  task.standardOutput = logFile;
+  task.standardError = logFile;
+  task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0), ^{
+   // Request access as the app. The script still validates the mount and ID.
+   [[NSFileHandle fileHandleForReadingAtPath:@"/Volumes/GETLIVE/media/.getlive-id"] closeFile];
+   NSError *err = nil;
+   if ([task launchAndReturnError:&err]) [task waitUntilExit];
+   else [logFile writeData:[err.description dataUsingEncoding:NSUTF8StringEncoding]];
+   dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+  });
+  [NSApp run];
+ }
+ return 0;
+}
+OBJC
+ /usr/bin/codesign --force --sign - "$app"
+}
 agent(){
  local label="link.getcdn.live.$1" file="$HOME/Library/LaunchAgents/link.getcdn.live.$1.plist"
  mkdir -p "$HOME/Library/LaunchAgents"
  [[ "$repo$state" != *'&'* && "$repo$state" != *'<'* ]] || fail 'Unsupported path'
+ local args="<string>/bin/bash</string><string>$repo/operations.sh</string><string>$1</string>"
+ if [[ "$1" = m4-[12] ]]; then
+  local app="$state/GET.live Worker $1.app"
+  touch "$state/$1.log"
+  worker_app "$app" "$1"
+  args="<string>/usr/bin/open</string><string>-W</string><string>$app</string>"
+  echo "Approve GET.live Worker network access on this Mac's desktop if prompted."
+ fi
  cat > "$file" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>$label</string>
-<key>ProgramArguments</key><array><string>/bin/bash</string><string>$repo/operations.sh</string><string>$1</string></array>
+<key>ProgramArguments</key><array>$args</array>
 <key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer>
 <key>StandardOutPath</key><string>$state/$1.log</string>
 <key>StandardErrorPath</key><string>$state/$1.log</string>
@@ -148,7 +205,7 @@ case "${1:-}" in
   [ -w "$nas/media/.workers" ] || fail 'Missing queue access'
   printf '%s' "$NAS_ID" > "$state/id"
   agent "$2"
-  for i in {1..30}; do
+  for i in {1..90}; do
    if node -e 'const b=JSON.parse(require("fs").readFileSync(process.argv[1]));process.exit(Math.abs(Date.now()-b.at)<15000?0:1)' "$nas/media/.workers/$2.heartbeat" 2>/dev/null; then
     echo "PASS: $2 online"
     exit 0
