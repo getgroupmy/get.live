@@ -24,19 +24,28 @@ token=$(sed -n 's/^NAS_ID=//p' .env)
 if [ -z "$token" ]; then
   if grep -Eq '^[[:space:]]*(MEDIA_PATH|LIBRARY_PATH|NAS_ID)=' .env; then fail "Custom storage already configured. Review .env locally before migrating."; fi
   dc exec -T live node -e 'for(const d of ["/media","/library"])if(require("fs").readdirSync(d).length)throw Error("Existing files in "+d+" need migration first")'
-  token=$(openssl rand -hex 16)
+  echo "Checking both NAS identity files..."
   for folder in media imports; do
     mounted
     marker="$root/$folder/.getlive-id"
+    [ ! -L "$marker" ] || fail "Invalid marker in $folder"
     if [ -e "$marker" ]; then
-      [ ! -L "$marker" ] && [ -f "$marker" ] || fail "Invalid marker"
+      [ -f "$marker" ] || fail "Invalid marker in $folder"
       existing=$(cat "$marker")
-      [[ "$existing" =~ ^[a-f0-9]{32}$ ]] || fail "Invalid share marker"
-      if [ "$folder" = media ]; then token=$existing; fi
-      [ "$existing" = "$token" ] || fail "Mismatched storage identity"
-    else
+      [[ "$existing" =~ ^[a-f0-9]{32}$ ]] || fail "Invalid share marker in $folder"
+      [ -z "$token" ] || [ "$existing" = "$token" ] || fail "Mismatched storage identity"
+      token=$existing
+    fi
+  done
+  if [ -z "$token" ]; then token=$(openssl rand -hex 16); fi
+  for folder in media imports; do
+    mounted
+    marker="$root/$folder/.getlive-id"
+    if [ ! -e "$marker" ]; then
+      echo "Creating missing identity in $folder..."
       (set -C; printf '%s' "$token" > "$marker")
     fi
+    [ "$(cat "$marker")" = "$token" ] || fail "Identity check failed in $folder"
   done
   first=yes
 else
@@ -46,6 +55,7 @@ fi
 [[ "$token" =~ ^[a-f0-9]{32}$ ]] || fail "Invalid NAS_ID"
 mounted
 probe=".getlive-probe-$(openssl rand -hex 12)"
+echo "Testing OrbStack access to the two SMB folders..."
 docker run --rm --network none --mount "type=bind,src=$root/media,dst=/media" --mount "type=bind,src=$root/imports,dst=/library,readonly" "$image" node -e '
  const fs=require("fs")
  for(const d of ["/media","/library"])if(fs.readFileSync(d+"/.getlive-id","utf8")!==process.argv[1])throw Error("NAS identity mismatch")
