@@ -5,6 +5,7 @@ umask 077
 root=/Volumes/GETLIVE
 fail(){ echo "$*" >&2; exit 1; }
 mounted(){
+  local folder
   /sbin/mount | grep -Fq '@192.168.68.25/GETLIVE on /Volumes/GETLIVE (smbfs,' || fail "Mount smb://192.168.68.25/GETLIVE as /Volumes/GETLIVE first."
   for folder in media imports; do
     [ -d "$root/$folder" ] && [ ! -L "$root/$folder" ] || fail "Missing or unsafe $folder directory"
