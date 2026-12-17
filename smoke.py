@@ -20,7 +20,7 @@ with sync_playwright() as pw:
     media=base+'/media?id='+uid
     assert public.request.get(media).status==404
     assert public.request.post(base+'/delete?id='+uid,headers={'Origin':base}).status==401
-    page.select_option('select','public')
+    page.select_option('[name=status]','public')
     page.click('#save button')
     page.wait_for_selector('text=Preview')
     assert page.request.post(base+'/delete?id='+uid,headers={'Origin':'https://example.org'}).status==403

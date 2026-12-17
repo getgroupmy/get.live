@@ -1,17 +1,17 @@
 # GET.live
 
-Single-node GET video library and Studio. Public viewing, search, featured titles, popular sorting, browser-local bookmarks, share links and moderated anonymous comments. Studio supports upload, preview, metadata, publishing, removal, basic view counters and recent actions. Editors can upload and edit drafts. Only admins publish, feature, delete and moderate. Channels and categories are text labels. Access keys identify roles, not individuals.
+Single-node GET video library and Studio. Public viewing, search, featured titles, popular sorting, browser-local bookmarks, share links and moderated anonymous comments. Studio supports upload, preview, metadata, publishing, removal, basic view counters and recent actions. Editors can upload and edit drafts. Only admins publish, feature, delete and moderate. Channels and categories are text labels. Staff keys identify roles. Viewer and creator accounts have individual credentials.
 
 ## Local deployment
 
-From a fresh checkout with Docker Compose, create .env once. Keep the two random keys in a password manager.
+From a fresh checkout with Docker Compose, create .env once. Keep the three random keys in a password manager.
 
     umask 077
-    printf 'ADMIN_KEY=%s\nEDITOR_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+    printf 'ADMIN_KEY=%s\nEDITOR_KEY=%s\nINGEST_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
     docker compose up -d --build
     docker compose ps
 
-Open http://127.0.0.1:8170/admin on the host. Sign in with ADMIN_KEY, upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. One upload at a time, 2 GiB default MAX_BYTES. An upstream proxy can impose a smaller limit or shorter timeout. No resumable upload or adaptive transcoding. Use fast-start MP4 for quicker playback.
+Open http://127.0.0.1:8170/admin on the host. Sign in with ADMIN_KEY, upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. One upload at a time, 2 GiB default MAX_BYTES. An upstream proxy can impose a smaller limit or shorter timeout. Resumable upload is not included. Adaptive HLS becomes available after encoding. Use fast-start MP4 for quicker playback.
 
 ## Hosts and storage
 
@@ -23,10 +23,44 @@ Open http://127.0.0.1:8170/admin on the host. Sign in with ADMIN_KEY, upload an 
 
 Set ORIGIN=https://live.getcdn.link without a trailing slash and recreate the container. Map the hostname to the chosen HTTPS proxy or tunnel and route to http://127.0.0.1:8170 on that host. With GET.host, build the Dockerfile, configure the same secrets, persistent /data and /media mounts, and route internally to port 8170. Avoid exposing the port directly. Preserve Origin, Range and cookies. Disable shared caching, especially for authenticated requests. Restrict Studio and write endpoints to trusted staff where possible. Apply rate limits at the edge. The built-in login and comment throttles share a bucket for requests arriving from the same proxy. Test upload size, draft isolation, login and seeking through the actual domain.
 
-## Optional live player
+## Accounts and programming
 
-Set PLAYER_ORIGIN to a trusted HTTPS player origin, e.g. a separately hosted MediaMTX HLS player origin. Create a live title in Studio. Its preview URL contains the UUID. Configure the separate streaming service to serve an embeddable player at /UUID/ and send the encoder feed to that stream path using private publisher credentials. Verify playback before publishing. Return to draft when finished. Draft status only hides the listing. Secure the player and ingest separately. No ingest server, automatic live detection, recording or live chat is bundled.
+Register at /account with a lowercase username and a password of at least 12 characters. Use a separate admin browser session at /admin to promote, demote or block accounts. Changing access signs the account out. Creator uploads are private until a staff administrator publishes them. Channel subscriptions are free and follow the channel label. Use unique, stable channel names. Paid billing is outside this release.
+
+Studio supports movies, shorts, videos and episodes. Set the series name, season and episode number to group episodes. On a watch page choose Subscribe or Add to playlist. Use the same playlist name to add more videos. Continue tracks playback every ten seconds and on pause. Saved is device-local.
+
+## Folder imports and encoding
+
+Set LIBRARY_PATH to an absolute read-only input directory before starting Compose. Keep it separate from MEDIA_PATH. Add finished files by atomic rename. Every five minutes, or when an admin clicks Scan library, the server recursively copies new compatible MP4 files into draft storage. Example filename: City Stories S02E03.mp4. Other names become movies. Only the source path is tracked. To retire an import, move the original outside the input directory before deleting the draft. Modified files at an existing path are skipped. Allow space for the original, the copy and all HLS variants.
+
+The single software FFmpeg worker processes one queued title at a time. The default MAX_HEIGHT=2160 targets 360, 480, 720, 1080, 1440 and 2160 using the shorter source dimension. Set MAX_HEIGHT=720 on slower machines to begin testing. No upscaling. Worker state survives restarts. Refresh Studio to check status and retry failed jobs. The original MP4 remains playable during encoding. This release uses CPU encoding on one host. Do not run multiple instances against the database.
+
+## Self-hosted live broadcast
+
+Generate a unique INGEST_KEY with openssl rand -hex 32 if upgrading. Recreate the service after editing .env. Create a live draft, then copy its ingest path from Studio. Send a continuous H.264/AAC MPEG-TS body by HTTP POST. Example from a trusted encoder with INGEST_KEY exported securely and VIDEO_ID set to the draft UUID:
+
+    ffmpeg -re -i show.mp4 -c:v libx264 -pix_fmt yuv420p -force_key_frames 'expr:gte(t,n_forced*2)' -c:a aac -f mpegts pipe:1 | curl --fail -X POST -H "Authorization: Bearer $INGEST_KEY" -H "Content-Type: video/mp2t" -T - "https://live.getcdn.link/ingest?id=$VIDEO_ID"
+
+Configure the proxy to stream request bodies with buffering disabled, permit long requests and restrict ingest to trusted encoders. The key is shared by all broadcasts. Rotate it after any exposure. Preview after several keyframes and publish when ready. Live HLS uses a rolling eight-segment window and passes through the source quality. Stop the encoder to go offline. Return the listing to draft to hide it. An optional PLAYER_ORIGIN supplies an external fallback at /UUID/. No RTMP endpoint or live recording is included.
+
+## Mobile and TV contract
+
+Use the configured HTTPS origin. Register through the website. Native clients POST JSON {"name":"visitor","password":"your password"} to /v1/session without a browser Origin header. Store the returned token in secure storage. Send Authorization: Bearer TOKEN for authenticated calls. Sessions expire after eight hours or restart. POST /logout to revoke. GET /v1/catalog returns videos, follows, lists and progress. Each video has relative mp4 and hls paths when available. Prefer hls for adaptive playback. Public media requires no credentials. Use GET /poster?id=UUID for video artwork.
+
+POST JSON to these paths with ?id=UUID. Successful writes return HTTP 200. Refresh the catalog after changes.
+
+| Path | Body |
+|---|---|
+| /follow | {"remove":false} |
+| /list | {"list":"Weekend","remove":false} |
+| /progress | {"seconds":42.5} |
+| /view | {} |
+| /comment | {"body":"Great episode"} |
+
+Set remove to true to unsubscribe or remove a playlist entry. Use zero seconds on completion. Native app binaries are separate projects.
 
 ## Verification
 
 Node 24, FFmpeg, OpenSSL and a free local port 8170 are required. Run bash test.sh for disposable API tests. Run bash test.sh browser with Python Playwright and its Chromium installed for UI checks. No production data required. Before public rollout, review storage quotas, upload processing isolation, individual credentials, monitoring and recovery. Views are approximate playback events, not unique viewers.
+
+Run node ladder.mjs to encode a synthetic 4K clip and probe all six HLS variants. Run node render.mjs for view template checks. For local non-Docker browser playback install hls.js@1.6.13 in the application directory. The Docker build installs it automatically.

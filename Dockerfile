@@ -1,7 +1,8 @@
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY app.js server.mjs index.html ./
+RUN npm install --ignore-scripts --no-audit --no-fund hls.js@1.6.13
+COPY app.js accounts.mjs streams.mjs server.mjs index.html ./
 RUN mkdir /data /media && chown node:node /data /media
 ENV BIND=0.0.0.0 DATA=/data MEDIA=/media
 USER node

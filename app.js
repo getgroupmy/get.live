@@ -5,43 +5,69 @@ const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replac
 const button=(label,action,target='',cls='')=>`<button class="${cls}" data-action="${action}" data-id="${esc(target)}">${esc(label)}</button>`
 async function post(path,body={},target=id){
  const r=await fetch('/'+path+'?id='+encodeURIComponent(target),{method:'POST',body:body instanceof File?body:JSON.stringify(body)})
- if(!r.ok)throw Error(({401:'Sign in with a valid key',403:'Permission denied. Check role and configured origin.',409:'Upload in progress. Try again shortly.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
+ if(!r.ok)throw Error(({401:'Sign in with a valid key',403:'Permission denied. Check role and configured origin.',409:'Name already taken or resource busy.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
  return r.json()
 }
-const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
+const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${v.format==='episode'?esc(v.series)+' · S'+v.season+' E'+v.episode+' · ':''}${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
 async function start(){
  const r=await fetch('/api?id='+encodeURIComponent(id))
- const {role,player,videos,comments,audit}=await r.json()
+ const {role,canLive,player,videos,comments,audit,name,users,lists,follows,progress,library}=await r.json()
  const admin=role==='admin', current=videos.find(v=>v.id===id)
- let category='',sort='Latest',saved=JSON.parse(localStorage.saved||'[]')
+ let category='',sort=params.get('tab')||'Latest',group=params.get('series')||'',saved=JSON.parse(localStorage.saved||'[]')
  search.hidden=studio
+ const accountLink=document.createElement('a')
+ accountLink.href='/account'
+ accountLink.textContent=name||role||'Sign in'
+ document.querySelector('header').append(accountLink)
  search.value=params.get('q')||''
  function home(){
-  let list=videos.filter(v=>v.status==='public'&&(!category||v.category===category)&&[v.channel,v.title,v.description,v.category].join(' ').toLowerCase().includes(search.value.toLowerCase()))
+  let list=videos.filter(v=>v.status==='public'&&(!category||v.category===category)&&[v.series,v.channel,v.title,v.description,v.category].join(' ').toLowerCase().includes(search.value.toLowerCase()))
+  let picker=''
+  const options=(items,label)=>'<select id="group" aria-label="'+label+'"><option value="">'+label+'</option>'+[...new Set(items)].map(x=>'<option value="'+esc(x)+'" '+(x===group?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select>'
+  if(sort==='Series'){
+   list=list.filter(v=>v.format==='episode')
+   picker=options(list.map(x=>x.series),'All series')
+   list=list.filter(x=>!group||x.series===group).sort((a,b)=>a.series.localeCompare(b.series)||a.season-b.season||a.episode-b.episode)
+  }
+  if(sort==='Shorts')list=list.filter(v=>v.format==='short')
+  if(sort==='Movies')list=list.filter(v=>v.format==='movie')
+  if(sort==='Subscriptions')list=list.filter(v=>follows.includes(v.channel))
+  if(sort==='Playlists'){
+   picker=options(lists.map(x=>x.list),'All playlists')
+   list=lists.filter(x=>!group||x.list===group).map(x=>list.find(v=>v.id===x.video)).filter(Boolean)
+  }
+  if(sort==='Continue')list=progress.filter(x=>x.seconds>0).map(x=>list.find(v=>v.id===x.video)).filter(Boolean)
   if(sort==='Popular')list.sort((a,b)=>b.views-a.views)
   if(sort==='Saved')list=list.filter(v=>saved.includes(v.id))
   if(sort==='Live')list=list.filter(v=>v.kind==='live')
   main.innerHTML=`${videos.length?'':'<section class="hero"><strong>GET NETWORK</strong><h1>GET.live</h1>New videos and broadcasts will appear here.</section>'}
-  <nav>${['Latest','Popular','Live','Saved'].map(s=>button(s,'sort',s,s===sort?'on':'')).join('')}<select aria-label="Category"><option value="">All categories</option>${[...new Set(videos.filter(v=>v.status==='public').map(v=>v.category))].map(c=>`<option ${category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></nav>
+  <nav>${['Latest','Popular','Live','Movies','Series','Shorts','Saved',...(name?['Subscriptions','Playlists','Continue']:[])].map(s=>button(s,'sort',s,s===sort?'on':'')).join('')}<select aria-label="Category"><option value="">All categories</option>${[...new Set(videos.filter(v=>v.status==='public').map(v=>v.category))].map(c=>`<option ${category===c?'selected':''}>${esc(c)}</option>`).join('')}</select>${picker}</nav>
   <div class="grid">${list.map(card).join('')|| (videos.length?'No matching videos.':'')}</div>`
+  const select=main.querySelector('#group')
+  if(select)select.onchange=e=>{group=e.target.value;home()}
   main.querySelector('select').onchange=e=>{category=e.target.value;home()}
  }
  search.oninput=()=>{if(location.pathname==='/')home()}
  search.onkeydown=e=>{if(e.key==='Enter')location.href='/?q='+encodeURIComponent(search.value)}
- if(studio){
+ if(location.pathname==='/account'||(studio&&role==='viewer')){
+  const fields='<label>Username<input required pattern="[a-z0-9_]{3,32}" name="name" placeholder="3–32 lowercase letters, numbers or underscores"></label><label>Password<input required minlength="12" type="password" name="password" placeholder="At least 12 characters"></label>'
+  main.innerHTML=role?'<section class="box"><h2>'+esc(name||role)+'</h2><p>'+role+'</p>'+(role==='viewer'?'<p>A Studio administrator can grant creator access.</p>':'<a href="/admin" class="btn">Open Studio</a> ')+button('Sign out','logout')+'</section>':'<form id="login"><h2>Sign in</h2>'+fields+'<button class="on">Sign in</button></form><form id="signup"><h2>Create account</h2>'+fields+'<button>Register</button></form>'
+ }else if(studio){
   if(!role)main.innerHTML='<form id="login"><h2>GET<b>.live</b> Studio</h2><label>Admin or editor key<input required type="password" name="key"></label><button class="on">Sign in</button></form>'
   else{
-   main.innerHTML=`<nav><h2>Studio · ${role}</h2><a class="btn" href="/admin">Library</a>${admin&&player?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
+   main.innerHTML=`<nav><h2>Studio · ${role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
    if(current||params.has('new')){
     const v=current||{}
     main.innerHTML+=`<form id="save"><h2>${current?'Edit details':'New live stream'}</h2>${['title','channel','category'].map(k=>`<label>${k}<input required name="${k}" maxlength="${k==='title'?120:k==='channel'?60:40}" value="${esc(v[k])}"></label>`).join('')}
+    ${v.kind==='video'?'<label>Type<select name="format">'+['video','movie','episode','short'].map(t=>'<option '+(v.format===t?'selected':'')+'>'+t+'</option>').join('')+'</select></label><label>Series name<input name="series" maxlength="120" value="'+esc(v.series)+'"></label><label>Season<input name="season" type="number" min="0" value="'+v.season+'"></label><label>Episode<input name="episode" type="number" min="0" value="'+v.episode+'"></label>':''}
     <label>Description<textarea name="description" maxlength="3000" rows="5">${esc(v.description)}</textarea></label>
     ${admin?'<label>Visibility<select name="status"><option>draft</option><option '+(v.status==='public'?'selected':'')+'>public</option></select></label><label><input type="checkbox" name="featured" '+(v.featured?'checked':'')+'> Feature on homepage</label><br>':''}
     <button class="on">Save changes</button></form>`
    }else{
     main.innerHTML+=`<section class="box"><h2>${videos.length} titles · ${videos.filter(v=>v.status==='draft').length} drafts · ${videos.reduce((a,v)=>a+v.views,0)} views</h2></section>
     <form id="upload"><label>Upload a draft · MP4 (H.264 / AAC)<input name="file" required type="file" accept="video/mp4"></label><button class="on">Upload video</button></form>
-    ${videos.map(v=>`<div class="box row"><small>${v.status} · ${v.kind}</small><strong>${esc(v.title)}</strong> ${v.views} views <a class="btn" href="/watch?id=${v.id}">Preview</a>${admin||v.status==='draft'?'<a class="btn" href="/admin?id='+v.id+'">Edit</a>':''}${admin?button('Delete','delete',v.id,'danger'):''}</div>`).join('')}
+    ${videos.filter(v=>role!=='creator'||v.owner===name).map(v=>`<div class="box row"><small>${v.status} · ${v.kind} · ${v.job}</small><strong>${esc(v.title)}</strong> ${v.views} views <a class="btn" href="/watch?id=${v.id}">Preview</a>${admin||v.status==='draft'?'<a class="btn" href="/admin?id='+v.id+'">Edit</a>':''}${admin&&v.job==='failed'?button('Retry','retry',v.id):''}${admin&&v.kind==='live'?'<code>/ingest?id='+v.id+'</code>':''}${admin?button('Delete','delete',v.id,'danger'):''}</div>`).join('')}
+    ${admin?'<h2>Accounts</h2>'+(library?button('Scan library','scan'):'')+users.map(u=>'<div class="box row">'+esc(u.name)+' · '+u.access+' '+['viewer','creator','blocked'].filter(x=>x!==u.access).map(x=>button(x,'access',u.name)).join('')+'</div>').join(''):''}
     ${admin?'<h2>Moderation</h2>'+comments.map(c=>`<div class="box"><b>${esc(videos.find(v=>v.id===c.video)?.title)}</b><p>${esc(c.body)}</p>${c.approved?'':button('Approve','approve',c.id)} ${button('Remove','remove',c.id)}</div>`).join('')+'<details><summary>Recent activity</summary>'+audit.map(a=>`<p>${new Date(a.at).toLocaleString()} · ${a.role} · ${a.action} · ${esc(a.target)}</p>`).join('')+'</details>':''}`
    }
   }
@@ -49,21 +75,59 @@ async function start(){
   const v=current
   if(!v){main.textContent='Video unavailable';return}
   document.title=v.title+' | GET.live'
-  main.innerHTML=`<div class="watch"><section>${v.kind==='live'?`<iframe allowfullscreen title="Broadcast" src="${player}/${id}/"></iframe>`:`<video controls playsinline preload="metadata" poster="/poster?id=${id}" src="/media?id=${id}"></video>`}
+  main.innerHTML=`<div class="watch"><section>${v.kind==='live'&&!v.hls?player?`<iframe allowfullscreen title="Broadcast" src="${player}/${id}/"></iframe>`:'<div class="live">Offline · Refresh when live</div>':`<video controls playsinline preload="metadata" ${v.kind==='video'?'poster="/poster?id='+id+'"':''}></video>`}
   <h2>${esc(v.title)}</h2><div class="row"><a href="/?q=${encodeURIComponent(v.channel)}"><b>${esc(v.channel)}</b></a> · ${v.views} views ${button(saved.includes(id)?'Saved':'Save','bookmark')} ${button('Copy link','share')}</div>
+  ${v.format==='episode'?'<a class="btn" href="/?tab=Series&series='+encodeURIComponent(v.series)+'">'+esc(v.series)+' · S'+v.season+' E'+v.episode+'</a>':''}
+  ${name&&v.status==='public'?button(follows.includes(v.channel)?'Unsubscribe':'Subscribe','follow')+button('Add to playlist','add')+lists.filter(x=>x.video===id).map(x=>button('Remove from '+x.list,'removeList',x.list)).join(''):''}
   <p class="box">${esc(v.description)}</p>
   <form id="comment"><label>Comments<textarea required maxlength="500" name="body" placeholder="Submit for review"></textarea></label><button>Submit</button></form>
   ${comments.filter(c=>c.video===id&&c.approved).map(c=>'<p class="box">'+esc(c.body)+'</p>').join('')}</section><aside><h2>Up next</h2>${videos.filter(x=>x.id!==id&&x.status==='public').slice(0,8).map(card).join('')}</aside></div>`
+  const el=main.querySelector('video')
+  if(el){
+   if(v.hls&&el.canPlayType('application/vnd.apple.mpegurl'))el.src=v.hls
+   else if(v.hls&&window.Hls?.isSupported()){
+    const h=new Hls()
+    h.loadSource(v.hls)
+    h.attachMedia(el)
+    h.on(Hls.Events.ERROR,(_,err)=>{if(err.fatal&&v.mp4){h.destroy();el.src=v.mp4}})
+   }else if(v.mp4)el.src=v.mp4
+   else el.replaceWith('This browser needs HLS support. Check the player installation.')
+   if(v.format==='short'){
+    el.style.aspectRatio='9 / 16'
+    el.style.maxWidth='410px'
+    el.style.margin='auto'
+    const shorts=videos.filter(x=>x.format==='short'&&x.status==='public')
+    const next=shorts[(shorts.indexOf(v)+1)%shorts.length]
+    if(next&&next!==v){
+     el.insertAdjacentHTML('afterend','<a class="btn" href="/watch?id='+next.id+'">Next short →</a>')
+     el.onended=()=>location.href='/watch?id='+next.id
+    }
+   }
+   if(name&&v.status==='public'&&v.mp4){
+    el.onloadedmetadata=()=>{const at=progress.find(x=>x.video===id)?.seconds;if(at&&at<el.duration)el.currentTime=at}
+    const sync=()=>post('progress',{seconds:el.ended?0:el.currentTime}).catch(()=>{})
+    el.onpause=sync
+    el.addEventListener('ended',sync)
+    setInterval(()=>{if(!el.paused)sync()},10000)
+   }
+  }
   const count=()=>post('view').catch(()=>{})
   if(v.status==='public'){
-    if(v.kind==='live')count()
+    if(v.kind==='live'){if(v.hls||player)count()}
     else main.querySelector('video').addEventListener('playing',count,{once:true})
   }
  }else home()
  main.onclick=async e=>{
   const {action,id:target}=e.target.dataset
   try{
-   if(action==='sort'){sort=target;home()}
+   if(action==='access'){await post('access',{access:e.target.textContent},target);location.reload()}
+   if(action==='retry'||action==='scan'){await post(action,{},target);location.reload()}
+   if(action==='follow'){await post('follow',{remove:follows.includes(current.channel)});location.reload()}
+   if(action==='add'||action==='removeList'){
+    const list=target||prompt('Playlist name')
+    if(list){await post('list',{list,remove:!!target});location.reload()}
+   }
+   if(action==='sort'){sort=target;group='';home()}
    if(action==='bookmark'){
     saved=saved.includes(id)?saved.filter(x=>x!==id):saved.concat(id)
     localStorage.saved=JSON.stringify(saved)
@@ -73,7 +137,7 @@ async function start(){
    if(action==='delete'&&!confirm('Permanently delete this title, its media and comments?'))return
    if(['delete','logout','approve','remove'].includes(action)){
     await post(['approve','remove'].includes(action)?'moderate':action,{approve:action==='approve'},target)
-    location.href='/admin'
+    location.href=action==='logout'?'/':'/admin'
    }
   }catch(err){alert(err.message)}
  }
@@ -85,6 +149,7 @@ async function start(){
    if(form.id==='save')fields.status||='draft'
    const result=await post(form.id,fields.file||fields)
    if(form.id==='comment'){form.reset();alert('Submitted for review')}
+   else if(location.pathname==='/account')location.href='/'
    else location.href=form.id==='upload'?'/admin?id='+result.id:'/admin'
   }catch(err){alert(err.message)}
   finally{btn.disabled=false;btn.textContent=old}
