@@ -217,25 +217,25 @@ case "${1:-}" in
  pulses)
   mainhost
   docker compose exec -T live node -e '
-   const fs=require("fs"), last={}
+   const fs=require("fs"),beat=require("./pool.mjs").heartbeat, last={}
    let count=0
    function sample(){
     for(const name of ["m4-1","m4-2"]){
      try{
-      const {at,key}=JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat"))
+      const {at,key}=(beat?beat("/media/.workers",name):JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat")))
       const age=Math.round((Date.now()-at)/1000)
       console.log(name,"age",age+"s",count?(at>last[name]?"advanced":"unchanged"):"baseline",key?"busy":"idle")
       last[name]=at
      }catch(e){console.log(name,e.code||"invalid heartbeat")}
     }
-    if(++count<5)setTimeout(sample,15000)
+    if(++count<7)setTimeout(sample,15000)
    }
    sample()'
   ;;
  status)
   mainhost
   docker compose ps
-  docker compose exec -T live node -e 'const fs=require("fs");for(const name of ["m4-1","m4-2"]){try{const x=JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat"));console.log(name,Math.abs(Date.now()-x.at)<60000?"online":"stale")}catch{console.log(name,"no heartbeat")}}'
+  docker compose exec -T live node -e 'const fs=require("fs"),beat=require("./pool.mjs").heartbeat;for(const name of ["m4-1","m4-2"]){try{const x=(beat?beat("/media/.workers",name):JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat")));console.log(name,Math.abs(Date.now()-x.at)<60000?"online":"stale")}catch{console.log(name,"no heartbeat")}}'
   echo "Last verified snapshot date: $(cat "$state/last-backup" 2>/dev/null || echo none)"
   ;;
  backup) mainhost; backup ;;
@@ -254,6 +254,17 @@ case "${1:-}" in
   ensure
   [ -w "$nas/media/.workers" ] || fail 'Missing queue access'
   printf '%s' "$NAS_ID" > "$state/id"
+  # open -W may leave a previous app instance running after bootout.
+  # Only replace this user's idle GET.live process for the selected slot.
+  if pgrep -u "$(id -u)" -f "(^|/)node worker[.]mjs $2$" >/dev/null; then
+   pid=$(pgrep -u "$(id -u)" -f "(^|/)node worker[.]mjs $2$")
+   [[ "$pid" =~ ^[0-9]+$ ]] || fail "Multiple worker processes. Inspect before updating."
+   /usr/sbin/lsof -a -p "$pid" -d cwd -Fn | grep -Fx "n$repo" >/dev/null || fail "Could not verify worker directory"
+   [ ! -e "$nas/media/.workers/$2.job" ] || fail 'Worker assigned a job. Retry when idle.'
+   launchctl bootout "gui/$(id -u)/link.getcdn.live.$2" 2>/dev/null || true
+   kill -TERM "$pid" 2>/dev/null || true
+   sleep 3
+  fi
   agent "$2"
   for i in {1..90}; do
    if node -e 'const b=JSON.parse(require("fs").readFileSync(process.argv[1]));process.exit(Math.abs(Date.now()-b.at)<15000?0:1)' "$nas/media/.workers/$2.heartbeat" 2>/dev/null; then
