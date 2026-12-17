@@ -3,7 +3,7 @@ import {promisify} from 'node:util'
 import fs from 'node:fs'
 import {pipeline} from 'node:stream/promises'
 const run=promisify(execFile)
-export function streams(sql,media,check){
+export function streams(sql,media,check,storageReady=()=>true){
  const active=new Map()
  const dir=id=>media+'/'+id
  const remove=id=>fs.rmSync(dir(id),{recursive:true,force:true})
@@ -28,10 +28,12 @@ export function streams(sql,media,check){
    const sizes=[360,480,720,1080,1440,2160].filter(h=>h<=Math.min(short,Number(process.env.MAX_HEIGHT||2160)))
    if(!sizes.length)sizes.push(Math.min(short,360)&~1)
    if(!exists(id))return
+   check(storageReady(),503)
    remove(id)
    fs.mkdirSync(dir(id))
    let master='#EXTM3U\n#EXT-X-VERSION:3\n'
    for(const h of sizes){
+     check(storageReady(),503)
      const rate=({360:800,480:1400,720:2800,1080:5200,1440:9500,2160:18000})[h]||600
      const scale=width>=height?'-2:'+h:h+':-2'
      await launch(id,[...input,'-map','0:v:0','-map','0:a:0?','-vf','scale='+scale+',format=yuv420p','-c:v','libx264','-preset','veryfast','-threads','2','-b:v',rate+'k','-maxrate',rate+'k','-bufsize',rate*2+'k','-force_key_frames','expr:gte(t,n_forced*4)','-c:a','aac','-b:a','128k','-f','hls','-hls_time','4','-hls_playlist_type','vod',dir(id)+'/'+h+'.m3u8'])
@@ -45,7 +47,7 @@ export function streams(sql,media,check){
  async function tick(){
    if(working)return
    const id=sql("SELECT video FROM details WHERE job='queued' ORDER BY rowid LIMIT 1").get()?.video
-   if(!id)return
+   if(!id||!storageReady())return
    working=true
    state(id,'encoding')
    try{await encode(id);state(id,'ready')}

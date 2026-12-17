@@ -14,6 +14,16 @@ const env=process.env, origin=env.ORIGIN || 'https://live.getcdn.link'
 const media=env.MEDIA || 'media', data=env.DATA || 'data'
 const player=env.PLAYER_ORIGIN ? new URL(env.PLAYER_ORIGIN).origin : null
 if(!env.ADMIN_KEY || env.ADMIN_KEY.length<24 || (env.EDITOR_KEY && env.EDITOR_KEY.length<24)) throw Error('Set strong keys of 24+ characters')
+function storageReady(){
+ if(!env.NAS_ID)return true
+ try{
+   return [media,env.LIBRARY].every(dir=>fs.readFileSync(join(dir,'.getlive-id'),'utf8')===env.NAS_ID)
+ }catch{return false}
+}
+if(!storageReady())throw Error('GET.live NAS unavailable or mismatched. Remount before starting.')
+if(env.NAS_ID)setInterval(()=>{
+ if(!storageReady()){console.error('GET.live NAS disconnected. Stopping.');process.exit(1)}
+},10000).unref()
 for(const dir of [media,data]) fs.mkdirSync(dir,{recursive:true})
 const db=new DatabaseSync(data+'/live.db')
 db.exec(`
@@ -33,7 +43,7 @@ function revoke(username){
  for(const [key,s] of sessions)if(s.name===username)sessions.delete(key)
  sql('DELETE FROM remembered WHERE name=?').run(username)
 }
-const worker=streams(sql,media,check)
+const worker=streams(sql,media,check,storageReady)
 const catalog='SELECT v.*,d.owner,d.format,d.series,d.season,d.episode,d.job FROM videos v JOIN details d ON d.video=v.id'
 let busy=false
 function draft(id,title,owner=null,source=null){
@@ -46,7 +56,7 @@ function draft(id,title,owner=null,source=null){
 }
 let scanning=false
 async function scan(){
- if(scanning||!env.LIBRARY)return
+ if(!storageReady()||scanning||!env.LIBRARY)return
  scanning=true
  try{
    for(const entry of fs.readdirSync(env.LIBRARY,{recursive:true,withFileTypes:true})){
@@ -69,6 +79,7 @@ async function scan(){
 if(env.LIBRARY){scan();setInterval(scan,300000).unref()}
 
 async function upload(req,id){
+  check(storageReady(),503)
   check(!busy,409)
   const size=Number(req.headers['content-length'])
   check(size>0 && size<=Number(env.MAX_BYTES||2147483648),413)
@@ -93,6 +104,7 @@ async function upload(req,id){
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,origin), path=url.pathname, segment=/^\/hls\/([a-f0-9-]+)\/((?:index|[0-9]+)\.(?:m3u8|ts))$/.exec(path), id=segment?.[1]||url.searchParams.get('id')||''
+  if(req.method==='POST'||path==='/v1/catalog')check(storageReady(),503)
   const bearer=req.headers.authorization?.match(/^Bearer ([a-f0-9-]+)$/)?.[1]
   const sessionId=bearer||req.headers.cookie?.match(/(?:^|; *)live=([a-f0-9-]+)/)?.[1]
   const session=sessions.get(sessionId)||(sessionId&&sql("SELECT name,access AS role,until FROM remembered JOIN accounts USING(name) WHERE token=? AND access!='blocked'").get(hash(sessionId)))
