@@ -18,7 +18,8 @@ unset MEDIA_PATH LIBRARY_PATH NAS_ID
 dc(){ docker compose -f compose.yaml --env-file .env "$@"; }
 cid=$(dc ps -q live)
 [ -n "$cid" ] || fail "Expected an existing running GET.live installation."
-image=$(docker inspect -f '{{.Image}}' "$cid")
+image=$(docker inspect -f '{{.Config.Image}}' "$cid")
+case "$image" in ""|sha256:*|*@*) fail "Expected a Compose image tag."; esac
 db=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$cid")
 [ -n "$db" ] || fail "Expected a local database volume."
 token=$(sed -n 's/^NAS_ID=//p' .env)
@@ -55,9 +56,13 @@ else
 fi
 [[ "$token" =~ ^[a-f0-9]{32}$ ]] || fail "Invalid NAS_ID"
 mounted
+# Resolve the Compose tag after building. The previous image ID may no longer exist.
+dc build live
+docker image inspect "$image" >/dev/null
+mounted
 probe=".getlive-probe-$(openssl rand -hex 12)"
 echo "Testing OrbStack access to the two SMB folders..."
-docker run --rm --network none --mount "type=bind,src=$root/media,dst=/media" --mount "type=bind,src=$root/imports,dst=/library,readonly" "$image" node -e '
+docker run --rm --pull=never --network none --mount "type=bind,src=$root/media,dst=/media" --mount "type=bind,src=$root/imports,dst=/library,readonly" "$image" node -e '
  const fs=require("fs")
  for(const d of ["/media","/library"])if(fs.readFileSync(d+"/.getlive-id","utf8")!==process.argv[1])throw Error("NAS identity mismatch")
  const p="/media/"+process.argv[2]
@@ -68,14 +73,13 @@ mounted
 [ "$(cat "$root/media/$probe.ok")" = "$token" ] || fail "Write test failed"
 rm "$root/media/$probe.ok"
 echo "PASS: Docker can read both NAS folders and write media."
-dc build live
 mounted
 if [ "$first" = yes ]; then
   backup=$(mktemp "$HOME/.getlive-before-nas.XXXXXX")
   cat .env > "$backup"
   echo "Private environment backup: $backup"
   dc stop live
-  if ! docker run --rm --network none --volumes-from "$cid:ro" "$image" node -e 'for(const d of ["/media","/library"])if(require("fs").readdirSync(d).length)process.exit(1)'; then
+  if ! docker run --rm --pull=never --network none --volumes-from "$cid:ro" "$image" node -e 'for(const d of ["/media","/library"])if(require("fs").readdirSync(d).length)process.exit(1)'; then
     dc start live
     fail "Local storage check failed. No settings changed."
   fi
