@@ -47,7 +47,13 @@ mainhost(){
   fail "OrbStack unavailable. Check its desktop startup and Docker context."
  fi
 }
-healthy(){ curl -fsS --max-time 5 "$base/v1/catalog" >/dev/null 2>&1; }
+healthy(){
+ local result rc=0
+ result=$(curl -s --max-time 5 -o /dev/null -w 'HTTP %{http_code} in %{time_total}s' "$base/v1/catalog") || rc=$?
+ if [ "$rc" -eq 0 ] && [[ "$result" == "HTTP 200 "* ]]; then return 0; fi
+ echo "$(date) Local catalog failed: curl=$rc $result" >&2
+ return 1
+}
 waitready(){
  for i in {1..45}; do if healthy; then return 0; fi; sleep 2; done
  return 1
@@ -181,8 +187,20 @@ deploy(){
 }
 recover_local(){
  if healthy; then return 0; fi
- echo "$(date) Starting GET.live"
- if docker compose up -d --no-build live && waitready; then return 0; fi
+ if docker compose ps --status running --services | grep -Fxq live; then
+  for retry in 1 2; do
+   sleep 3
+   if healthy; then
+    echo "$(date) Catalog recovered without container changes"
+    return 0
+   fi
+  done
+  echo "$(date) Container running but catalog unavailable. Waiting for recovery."
+  if waitready; then return 0; fi
+ else
+  echo "$(date) Starting GET.live"
+  if docker compose up -d --no-build live && waitready; then return 0; fi
+ fi
  mainhost
  healthy && return 0
  echo "$(date) Restoring container with verified NAS mounts"
