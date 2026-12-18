@@ -8,7 +8,7 @@ node server.mjs &
 pid=$!
 trap 'kill "$pid"' EXIT
 sleep 1
-if [ "${1:-}" = browser ]; then python smoke.py; else node test.mjs; node extended.mjs; node studio-test.mjs; fi
+if [ "${1:-}" = browser ]; then python smoke.py; else node test.mjs; node extended.mjs; node studio-test.mjs; node chunk-test.mjs; fi
 if [ "${1:-}" != browser ]; then
   kill "$pid"
   wait "$pid" || true

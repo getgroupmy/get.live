@@ -8,6 +8,30 @@ async function post(path,body={},target=id){
  if(!r.ok)throw Error(({400:'Check all fields and password confirmation.',401:'Check your credentials and use a fresh authenticator code if enabled.',403:'Permission denied. Check role and configured origin.',409:'Name already taken or resource busy.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
  return r.json()
 }
+// Send a file in parts so each request stays under the proxy's body
+// limit. A failed part is retried from the same offset.
+async function upload(file,progress){
+ const call=async(query,body)=>{
+  const r=await fetch('/upload?'+query,{method:'POST',body})
+  if(!r.ok)throw Object.assign(Error(({401:'Sign in again to upload.',409:'Too many uploads in progress. Try again shortly.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',503:'Storage unavailable. Try again shortly.'})[r.status]||'Upload failed. Check your connection.'),{status:r.status})
+  return r.json()
+ }
+ const {upload:token,partSize}=await call('size='+file.size)
+ for(let offset=0;offset<file.size;){
+  const end=Math.min(file.size,offset+partSize)
+  for(let attempt=1;;attempt++){
+   try{await call('upload='+token+'&offset='+offset,file.slice(offset,end));break}
+   catch(e){
+    if(attempt>=5||[401,404,413,422].includes(e.status))throw e
+    progress('Retrying… '+Math.floor(offset*100/file.size)+'%')
+    await new Promise(r=>setTimeout(r,2000*attempt))
+   }
+  }
+  offset=end
+  progress(offset<file.size?'Uploading '+Math.floor(offset*100/file.size)+'%':'Checking video…')
+ }
+ return call('upload='+token+'&finish=1')
+}
 const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${v.format==='episode'?esc(v.series)+' · S'+v.season+' E'+v.episode+' · ':''}${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
 async function start(){
  const r=await fetch('/api?id='+encodeURIComponent(id))
@@ -190,7 +214,7 @@ async function start(){
    if(form.id==='save')fields.status||='draft'
    if(fields.confirm!==undefined&&fields.password!==fields.confirm)throw Error('Passwords must match.')
    if(fields.action==='register'){await useKey(fields,true);return}
-   const result=await post(form.id==='loginKey'?'login':form.id,fields.file||fields)
+   const result=form.id==='upload'?await upload(fields.file,text=>btn.textContent=text):await post(form.id==='loginKey'?'login':form.id,fields.file||fields)
    if(result.recovery){
     main.innerHTML=`<section class="box auth"><h2>Save the recovery code</h2><p>Store this one-time code in a password manager. It replaces any previous code for this account.</p><p><code>${esc(result.recovery)}</code></p><br><a class="btn on" href="/admin">Continue to Studio</a></section>`
     return
