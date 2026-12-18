@@ -8,30 +8,71 @@ async function post(path,body={},target=id){
  if(!r.ok)throw Error(({400:'Check all fields and password confirmation.',401:'Check your credentials and use a fresh authenticator code if enabled.',403:'Permission denied. Check role and configured origin.',409:'Name already taken or resource busy.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',429:'Try again in a minute.'})[r.status]||'Request failed. Check fields and connection.')
  return r.json()
 }
+// Find the video codec in an MP4's moov box without uploading it.
+async function codec(file){
+ const read=async(at,n)=>new Uint8Array(await file.slice(at,at+n).arrayBuffer())
+ for(let at=0;at+8<=file.size;){
+  const head=await read(at,16), view=new DataView(head.buffer)
+  let size=view.getUint32(0)
+  const type=String.fromCharCode(...head.subarray(4,8))
+  if(size===1&&head.length>=16)size=Number(view.getBigUint64(8))
+  else if(size===0)size=file.size-at
+  if(size<8)return null
+  if(type==='moov'){
+   if(size>64*1048576)return null
+   const text=new TextDecoder('latin1').decode(await read(at,size))
+   return /hvc1|hev1/.test(text)?'hevc':/avc1|avc3/.test(text)?'h264':'other'
+  }
+  at+=size
+ }
+ return null
+}
+const uploadErrors={401:'Sign in again to upload.',409:'Too many uploads in progress. Try again shortly.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',503:'Storage unavailable. Try again shortly.'}
+function send(query,body,onProgress){
+ return new Promise((resolve,reject)=>{
+  const x=new XMLHttpRequest()
+  x.open('POST','/upload?'+query)
+  x.responseType='json'
+  if(onProgress)x.upload.onprogress=e=>onProgress(e.loaded)
+  x.onload=()=>x.status===200?resolve(x.response):reject(Object.assign(Error(uploadErrors[x.status]||'Upload failed. Check your connection.'),{status:x.status}))
+  x.onerror=()=>reject(Object.assign(Error('Upload failed. Check your connection.'),{status:0}))
+  x.send(body)
+ })
+}
+const mb=n=>(n/1e6).toFixed(n<1e8?1:0)
 // Send a file in parts so each request stays under the proxy's body
 // limit. A failed part is retried from the same offset.
-async function upload(file,progress){
- const call=async(query,body)=>{
-  const r=await fetch('/upload?'+query,{method:'POST',body})
-  if(!r.ok)throw Object.assign(Error(({401:'Sign in again to upload.',409:'Too many uploads in progress. Try again shortly.',413:'File exceeds the upload limit',422:'Use an H.264 MP4 with optional AAC audio. Check available storage.',503:'Storage unavailable. Try again shortly.'})[r.status]||'Upload failed. Check your connection.'),{status:r.status})
-  return r.json()
+async function upload(file,show){
+ show({text:'Checking file…'})
+ const kind=await codec(file).catch(()=>null)
+ if(kind==='hevc')throw Error('This video is H.265 (HEVC). Convert it to H.264 first, or set iPhone Settings → Camera → Formats → Most Compatible.')
+ if(kind==='other')throw Error('This MP4 is not H.264. Convert it to H.264 with optional AAC audio first.')
+ const {upload:token,partSize}=await send('size='+file.size)
+ const began=Date.now()
+ const report=sent=>{
+  const seconds=(Date.now()-began)/1000, rate=seconds>1?sent/seconds:0
+  const left=rate?Math.ceil((file.size-sent)/rate):null
+  show({sent,total:file.size,text:'Uploading '+mb(sent)+' of '+mb(file.size)+' MB'+(rate?' · '+mb(rate)+' MB/s':'')+(left!==null?' · about '+(left>90?Math.ceil(left/60)+' min':left+' s')+' left':'')})
  }
- const {upload:token,partSize}=await call('size='+file.size)
  for(let offset=0;offset<file.size;){
   const end=Math.min(file.size,offset+partSize)
   for(let attempt=1;;attempt++){
-   try{await call('upload='+token+'&offset='+offset,file.slice(offset,end));break}
+   try{await send('upload='+token+'&offset='+offset,file.slice(offset,end),loaded=>report(offset+loaded));break}
    catch(e){
     if(attempt>=5||[401,404,413,422].includes(e.status))throw e
-    progress('Retrying… '+Math.floor(offset*100/file.size)+'%')
-    await new Promise(r=>setTimeout(r,2000*attempt))
+    for(let wait=2*attempt;wait>0;wait--){
+     show({sent:offset,total:file.size,text:'Connection lost. Retrying in '+wait+' s (attempt '+(attempt+1)+' of 5)'})
+     await new Promise(r=>setTimeout(r,1000))
+    }
    }
   }
   offset=end
-  progress(offset<file.size?'Uploading '+Math.floor(offset*100/file.size)+'%':'Checking video…')
+  report(offset)
  }
- return call('upload='+token+'&finish=1')
+ show({text:'Upload complete. Checking video and making the poster…'})
+ return send('upload='+token+'&finish=1')
 }
+const jobLabel=job=>({queued:'waiting to encode',encoding:'encoding…',ready:'ready',failed:'encoding failed',offline:'offline',broadcasting:'live now'})[job]||job
 const card=v=>`<a class="card" href="/watch?id=${v.id}">${v.kind==='live'?'<span class="live">● LIVE</span>':`<img loading="lazy" alt="" src="/poster?id=${v.id}">`}<div><small>${v.featured?'★ FEATURED · ':''}${esc(v.category)}</small><h3>${v.format==='episode'?esc(v.series)+' · S'+v.season+' E'+v.episode+' · ':''}${esc(v.title)}</h3><span class="muted">${esc(v.channel)} · ${v.views} views</span></div></a>`
 async function start(){
  const r=await fetch('/api?id='+encodeURIComponent(id))
@@ -100,26 +141,33 @@ async function start(){
   else{
    main.innerHTML=`<nav><h2>Studio · ${role==='super'?'Super Admin':role}</h2><a class="btn" href="/admin">Library</a>${admin&&canLive?'<a class="btn" href="/admin?new=1">New live stream</a>':''}${button('Sign out','logout')}</nav>`
    if(owner)main.innerHTML+=setupRequired?setup:staffForm
-   if(owner&&workers.length){
-    const summary=list=>list.map(w=>w.name+' · '+(w.online?(w.video?'Encoding':'Online'):'Offline')).join(' | ')
-    main.innerHTML+='<section class="box row"><b>Encoding workers</b> <span id="workerStatus" role="status">'+esc(summary(workers))+'</span></section>'
-    let pending=false
-    async function refreshWorkers(){
+   const titleOf=id=>videos.find(v=>v.id===id)?.title
+   const summary=list=>list.map(w=>w.name+' · '+(w.online?(w.video?'Encoding '+(titleOf(w.video)||'a title'):'Idle'):'Offline')).join(' | ')
+   if(owner&&workers.length)main.innerHTML+='<section class="box row"><b>Encoding workers</b> <span id="workerStatus" role="status">'+esc(summary(workers))+'</span></section>'
+   // Keep worker and per-title encoding states current without a reload.
+   // Poll every 5 seconds while anything is queued or encoding.
+   let busyJobs=videos.some(v=>['queued','encoding'].includes(v.job)),timer
+   async function refreshStatus(){
+    clearTimeout(timer)
+    if(!document.hidden)try{
+     const response=await fetch('/api?workers=1',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+     if(!response.ok)throw Error()
+     const data=await response.json()
      const panel=document.getElementById('workerStatus')
-     if(!panel||document.hidden||pending)return
-     pending=true
-     try{
-      const response=await fetch('/api?workers=1',{cache:'no-store',signal:AbortSignal.timeout(10000)})
-      if(!response.ok)throw Error()
-      const data=await response.json()
-      if(!data.owner||!data.workers?.length)throw Error()
-      panel.textContent=summary(data.workers)
-     }catch{panel.textContent='Status unavailable · retrying'}
-     finally{pending=false}
+     if(panel)panel.textContent=data.workers?.length?summary(data.workers):'Status unavailable · retrying'
+     for(const {id,job} of data.jobs||[]){
+      const label=document.querySelector('[data-job="'+id+'"]')
+      if(label)label.textContent=jobLabel(job)
+     }
+     busyJobs=(data.jobs||[]).some(j=>['queued','encoding'].includes(j.job))
+    }catch{
+     const panel=document.getElementById('workerStatus')
+     if(panel)panel.textContent='Status unavailable · retrying'
     }
-    setInterval(refreshWorkers,15000)
-    document.addEventListener('visibilitychange',refreshWorkers)
+    timer=setTimeout(refreshStatus,busyJobs?5000:15000)
    }
+   timer=setTimeout(refreshStatus,busyJobs?5000:15000)
+   document.addEventListener('visibilitychange',refreshStatus)
    if(current||params.has('new')){
     const v=current||{}
     main.innerHTML+=`<form id="save"><h2>${current?'Edit details':'New live stream'}</h2>${['title','channel','category'].map(k=>`<label>${k}<input required name="${k}" maxlength="${k==='title'?120:k==='channel'?60:40}" value="${esc(v[k])}"></label>`).join('')}
@@ -129,8 +177,8 @@ async function start(){
     <button class="on">Save changes</button></form>`
    }else{
     main.innerHTML+=`<section class="box"><h2>${videos.length} titles · ${videos.filter(v=>v.status==='draft').length} drafts · ${videos.reduce((a,v)=>a+v.views,0)} views</h2></section>
-    <form id="upload"><label>Upload a draft · MP4 (H.264 / AAC)<input name="file" required type="file" accept="video/mp4"></label><button class="on">Upload video</button></form>
-    ${videos.filter(v=>role!=='creator'||v.owner===name).map(v=>`<div class="box row"><small>${v.status} · ${v.kind} · ${v.job}</small><strong>${esc(v.title)}</strong> ${v.views} views <a class="btn" href="/watch?id=${v.id}">Preview</a>${admin||v.status==='draft'?'<a class="btn" href="/admin?id='+v.id+'">Edit</a>':''}${admin&&v.job==='failed'?button('Retry','retry',v.id):''}${admin&&v.kind==='live'?'<code>/ingest?id='+v.id+'</code>':''}${admin?button('Delete','delete',v.id,'danger'):''}</div>`).join('')}
+    <form id="upload"><label>Upload a draft · MP4 (H.264 / AAC)<input name="file" required type="file" accept="video/mp4"></label><button class="on">Upload video</button><progress id="uploadBar" hidden max="1" value="0"></progress><p id="uploadStatus" class="muted" role="status" aria-live="polite"></p></form>
+    ${videos.filter(v=>role!=='creator'||v.owner===name).map(v=>`<div class="box row"><small>${v.status} · ${v.kind} · <span data-job="${v.id}">${jobLabel(v.job)}</span></small><strong>${esc(v.title)}</strong> ${v.views} views <a class="btn" href="/watch?id=${v.id}">Preview</a>${admin||v.status==='draft'?'<a class="btn" href="/admin?id='+v.id+'">Edit</a>':''}${admin&&v.job==='failed'?button('Retry','retry',v.id):''}${admin&&v.kind==='live'?'<code>/ingest?id='+v.id+'</code>':''}${admin?button('Delete','delete',v.id,'danger'):''}</div>`).join('')}
     ${admin?'<h2>Accounts</h2>'+(library?button('Scan library','scan'):'')+users.map(u=>'<div class="box row">'+esc(u.name)+' · '+u.access+' '+(u.access==='super'||u.name===name?[]:u.managed?(owner?['admin','editor','moderator','blocked']:[]):['viewer','creator','blocked']).filter(x=>x!==u.access).map(x=>button(x,'access',u.name)).join('')+'</div>').join(''):''}
     ${admin?'<h2>Moderation</h2>'+comments.map(c=>`<div class="box"><b>${esc(videos.find(v=>v.id===c.video)?.title)}</b><p>${esc(c.body)}</p>${c.approved?'':button('Approve','approve',c.id)} ${button('Remove','remove',c.id)}</div>`).join('')+'<details><summary>Recent activity</summary>'+audit.map(a=>`<p>${new Date(a.at).toLocaleString()} · ${a.role} · ${a.action} · ${esc(a.target)}</p>`).join('')+'</details>':''}`
    }
@@ -214,7 +262,14 @@ async function start(){
    if(form.id==='save')fields.status||='draft'
    if(fields.confirm!==undefined&&fields.password!==fields.confirm)throw Error('Passwords must match.')
    if(fields.action==='register'){await useKey(fields,true);return}
-   const result=form.id==='upload'?await upload(fields.file,text=>btn.textContent=text):await post(form.id==='loginKey'?'login':form.id,fields.file||fields)
+   const status=document.getElementById('uploadStatus'), bar=document.getElementById('uploadBar')
+   const show=({text,sent,total})=>{
+    status.textContent=text
+    bar.hidden=false
+    if(total){bar.max=total;bar.value=sent}else bar.removeAttribute('value')
+   }
+   if(form.id==='upload')btn.textContent='Uploading…'
+   const result=form.id==='upload'?await upload(fields.file,show).catch(e=>{bar.hidden=true;status.textContent='';throw e}):await post(form.id==='loginKey'?'login':form.id,fields.file||fields)
    if(result.recovery){
     main.innerHTML=`<section class="box auth"><h2>Save the recovery code</h2><p>Store this one-time code in a password manager. It replaces any previous code for this account.</p><p><code>${esc(result.recovery)}</code></p><br><a class="btn on" href="/admin">Continue to Studio</a></section>`
     return

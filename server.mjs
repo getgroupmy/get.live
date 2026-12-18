@@ -221,7 +221,8 @@ const server=http.createServer(async(req,res)=>{
       return res.end(path==='/app.js'?appScript:page)
     }
     // Studio polls worker status. Skip building the full catalog for it.
-    if(path==='/api'&&url.searchParams.has('workers'))return json({owner,workers:owner?worker.workers():[]})
+    if(path==='/api'&&url.searchParams.has('workers'))return json({owner,workers:owner?worker.workers():[],
+      jobs:staff||creator?sql(catalog+' WHERE ? OR d.owner=?').all(staff?1:0,creator?name:null).map(v=>({id:v.id,job:worker.info(v).job})):[]})
     if(path==='/api'||path==='/v1/catalog')return json({role,name,player,owner,workers:owner?worker.workers():[],setupRequired:!auth.initialized(),
       profile:name&&auth.find(name)?.email?{full:auth.find(name).full,email:auth.find(name).email,twoFactor:!!auth.find(name).secret,keys:sql('SELECT COUNT(*) AS n FROM credentials WHERE name=?').get(name).n}:null,canLive:!!player||env.INGEST_KEY?.length>=24,
       videos:sql(catalog+" WHERE v.status='public' OR ? OR d.owner=? ORDER BY featured DESC,created DESC").all(staff?1:0,creator?name:null).map(worker.info),
