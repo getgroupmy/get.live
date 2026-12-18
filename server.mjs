@@ -92,9 +92,19 @@ async function upload(req,id){
   const size=Number(req.headers['content-length'])
   check(size>0 && size<=Number(env.MAX_BYTES||2147483648),413)
   busy=true
+  try{
+    await pipeline(req.file?fs.createReadStream(req.file):req,fs.createWriteStream(media+'/'+id+'.tmp',{flags:'wx'}))
+    await verify(id)
+  }catch(e){
+    fs.rmSync(media+'/'+id+'.tmp',{force:true})
+    throw e
+  }finally{busy=false}
+}
+
+// Probe a received <id>.tmp, make its poster and move it into place.
+async function verify(id){
   const file=media+'/'+id
   try{
-    await pipeline(req.file?fs.createReadStream(req.file):req,fs.createWriteStream(file+'.tmp',{flags:'wx'}))
     const opts={timeout:60000}
     const input=['-protocol_whitelist','file','-f','mov','-enable_drefs','0','-i',file+'.tmp']
     const {stdout}=await run('ffprobe',['-v','error',...input,'-show_streams','-of','json'],opts)
@@ -106,7 +116,56 @@ async function upload(req,id){
   }catch(e){
     for(const ext of ['.tmp','.jpg'])fs.rmSync(file+ext,{force:true})
     throw Object.assign(e,{status:e.status||422})
-  }finally{busy=false}
+  }
+}
+
+// Chunked uploads keep each request under the proxy's body limit
+// (100 MB on Cloudflare Free and Pro). The browser sends a file in
+// parts; a failed part is resent from the same offset.
+const parts=new Map(), PART_MAX=64*1048576
+setInterval(()=>{
+  for(const [token,u] of parts)if(!u.writing&&Date.now()-u.at>3600000){
+    parts.delete(token)
+    fs.rmSync(media+'/'+u.id+'.tmp',{force:true})
+  }
+},60000).unref()
+async function chunked(req,url,sessionId){
+  const token=url.searchParams.get('upload')
+  if(url.searchParams.has('size')){
+    const size=Number(url.searchParams.get('size'))
+    check(storageCached(),503)
+    check(Number.isSafeInteger(size)&&size>0&&size<=Number(env.MAX_BYTES||2147483648),413)
+    check(parts.size<4,409)
+    const u={id:randomUUID(),session:sessionId,size,received:0,at:Date.now(),writing:false}
+    fs.writeFileSync(media+'/'+u.id+'.tmp','',{flag:'wx'})
+    const created=randomUUID()
+    parts.set(created,u)
+    return {upload:created,partSize:PART_MAX}
+  }
+  const u=parts.get(token)
+  check(u&&u.session===sessionId,404)
+  check(!u.writing,409)
+  u.writing=true
+  try{
+    check(storageCached(),503)
+    const file=media+'/'+u.id+'.tmp'
+    if(url.searchParams.has('finish')){
+      check(u.received===u.size,400)
+      parts.delete(token)
+      await verify(u.id)
+      return {done:u.id}
+    }
+    const offset=Number(url.searchParams.get('offset')), length=Number(req.headers['content-length'])
+    // A resent part may restart at or before what was already received.
+    check(Number.isSafeInteger(offset)&&offset>=0&&offset<=u.received,409)
+    check(Number.isSafeInteger(length)&&length>0&&length<=PART_MAX&&offset+length<=u.size,413)
+    await fs.promises.truncate(file,offset)
+    u.received=offset
+    await pipeline(req,fs.createWriteStream(file,{flags:'r+',start:offset}))
+    check((await fs.promises.stat(file)).size===offset+length,400)
+    u.received=offset+length
+    return {received:u.received}
+  }finally{u.writing=false;u.at=Date.now()}
 }
 
 // Static files live in the image, not on the NAS. Read them once.
@@ -196,6 +255,13 @@ const server=http.createServer(async(req,res)=>{
   function limit(n){const count=(limits.get(key)||0)+1; limits.set(key,count);check(count<=n,429)}
   if(path==='/upload'){
     check(staff||creator,401)
+    if(url.searchParams.has('upload')||url.searchParams.has('size')){
+      const result=await chunked(req,url,sessionId)
+      if(!result.done)return json(result)
+      draft(result.done,'Untitled',creator?name:null)
+      audit('upload',result.done)
+      return json({id:result.done})
+    }
     const uid=randomUUID()
     await upload(req,uid)
     draft(uid,'Untitled',creator?name:null)

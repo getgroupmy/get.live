@@ -11,7 +11,7 @@ From a fresh checkout with Docker Compose, create .env once. Keep the three rand
     docker compose up -d --build
     docker compose ps
 
-Open http://127.0.0.1:8170/admin on the host. Complete Create Super Admin using ADMIN_KEY, save the recovery code and upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. One upload at a time, 2 GiB default MAX_BYTES. An upstream proxy can impose a smaller limit or shorter timeout. Resumable upload is not included. Adaptive HLS becomes available after encoding. Use fast-start MP4 for quicker playback.
+Open http://127.0.0.1:8170/admin on the host. Complete Create Super Admin using ADMIN_KEY, save the recovery code and upload an H.264 MP4 with optional AAC audio, edit the draft and select public. The first frame becomes the poster. Check playback and seeking in a signed-out browser at /. Studio sends files in 64 MiB parts, so a proxy body limit such as Cloudflare's 100 MB does not apply to the whole file. A failed part is retried up to five times. A refreshed page starts the upload again. Up to four uploads can be in progress, and an abandoned upload is discarded after an hour. 2 GiB default MAX_BYTES. A single-request POST /upload with the whole file as the body still works for clients that stay under the proxy limit. Adaptive HLS becomes available after encoding. Use fast-start MP4 for quicker playback.
 
 ## Hosts and storage
 
