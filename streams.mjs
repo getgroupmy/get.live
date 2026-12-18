@@ -6,9 +6,9 @@ import fs from 'node:fs'
 import {pipeline} from 'node:stream/promises'
 const run=promisify(execFile)
 export function streams(sql,media,check,storageReady=()=>true){
- const active=new Map()
+ const active=new Map(), playlists=new Map()
  const dir=id=>media+'/'+id
- const remove=id=>fs.rmSync(dir(id),{recursive:true,force:true})
+ const remove=id=>{playlists.delete(id);fs.rmSync(dir(id),{recursive:true,force:true})}
  const exists=id=>sql('SELECT id FROM videos WHERE id=?').get(id)
  const state=(id,value)=>sql('UPDATE details SET job=? WHERE video=?').run(value,id)
  const launch=(id,args,input)=>{
@@ -55,7 +55,15 @@ export function streams(sql,media,check,storageReady=()=>true){
    },
    info(v){
      const online=active.has(v.id)&&v.kind==='live'
-     const hls=(online||v.job==='ready')&&fs.existsSync(dir(v.id)+'/index.m3u8')
+     // Each existsSync is a blocking round trip to the NAS. Remember the
+     // answer for finished VOD titles until their job state changes.
+     let hls=false
+     if(online)hls=fs.existsSync(dir(v.id)+'/index.m3u8')
+     else if(v.job==='ready'){
+       const known=playlists.get(v.id)
+       if(known?.job===v.job)hls=known.hls
+       else{hls=fs.existsSync(dir(v.id)+'/index.m3u8');playlists.set(v.id,{job:v.job,hls})}
+     }else playlists.delete(v.id)
      return {...v,job:online?'broadcasting':v.job,hls:hls?'/hls/'+v.id+'/index.m3u8':null,mp4:v.kind==='video'?'/media?id='+v.id:null}
    }
  }

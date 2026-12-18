@@ -85,7 +85,7 @@ async function start(){
      if(!panel||document.hidden||pending)return
      pending=true
      try{
-      const response=await fetch('/api',{cache:'no-store',signal:AbortSignal.timeout(10000)})
+      const response=await fetch('/api?workers=1',{cache:'no-store',signal:AbortSignal.timeout(10000)})
       if(!response.ok)throw Error()
       const data=await response.json()
       if(!data.owner||!data.workers?.length)throw Error()
