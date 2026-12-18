@@ -21,6 +21,14 @@ function storageReady(){
  }catch{return false}
 }
 if(!storageReady())throw Error('GET.live NAS unavailable or mismatched. Remount before starting.')
+// Requests and the encoder loop reuse a check made in the last two seconds
+// instead of reading two marker files over SMB each time.
+let storageAt=0,storageOk=false
+function storageCached(){
+ const now=Date.now()
+ if(now-storageAt>2000){storageOk=storageReady();storageAt=now}
+ return storageOk
+}
 if(env.NAS_ID)setInterval(()=>{
  if(!storageReady()){console.error('GET.live NAS disconnected. Stopping.');process.exit(1)}
 },10000).unref()
@@ -43,7 +51,7 @@ function revoke(username){
  for(const [key,s] of sessions)if(s.name===username)sessions.delete(key)
  sql('DELETE FROM remembered WHERE name=?').run(username)
 }
-const worker=streams(sql,media,check,storageReady)
+const worker=streams(sql,media,check,storageCached)
 const catalog='SELECT v.*,d.owner,d.format,d.series,d.season,d.episode,d.job FROM videos v JOIN details d ON d.video=v.id'
 let busy=false
 function draft(id,title,owner=null,source=null){
@@ -79,7 +87,7 @@ async function scan(){
 if(env.LIBRARY){scan();setInterval(scan,300000).unref()}
 
 async function upload(req,id){
-  check(storageReady(),503)
+  check(storageCached(),503)
   check(!busy,409)
   const size=Number(req.headers['content-length'])
   check(size>0 && size<=Number(env.MAX_BYTES||2147483648),413)
@@ -101,10 +109,21 @@ async function upload(req,id){
   }finally{busy=false}
 }
 
+// Static files live in the image, not on the NAS. Read them once.
+const page=fs.readFileSync('index.html'), appScript=fs.readFileSync('app.js')
+const hlsFile='node_modules/hls.js/dist/hls.min.js', hlsScript=fs.existsSync(hlsFile)?fs.readFileSync(hlsFile):''
+// One asynchronous open per media request. Synchronous stat calls on the
+// SMB mount blocked every other request while the NAS answered.
+async function openMedia(file){
+ let handle
+ try{handle=await fs.promises.open(file)}catch(e){throw Object.assign(e,{status:e.code==='ENOENT'?404:503})}
+ try{return {handle,size:(await handle.stat()).size}}
+ catch(e){await handle.close();throw e}
+}
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,origin), path=url.pathname, segment=/^\/hls\/([a-f0-9-]+)\/((?:index|[0-9]+)\.(?:m3u8|ts))$/.exec(path), id=segment?.[1]||url.searchParams.get('id')||''
-  if(req.method==='POST'||path==='/v1/catalog')check(storageReady(),503)
+  if(req.method==='POST'||path==='/v1/catalog')check(storageCached(),503)
   const bearer=req.headers.authorization?.match(/^Bearer ([a-f0-9-]+)$/)?.[1]
   const sessionId=bearer||req.headers.cookie?.match(/(?:^|; *)live=([a-f0-9-]+)/)?.[1]
   const session=sessions.get(sessionId)||(sessionId&&sql("SELECT name,access AS role,until FROM remembered JOIN accounts USING(name) WHERE token=? AND access!='blocked'").get(hash(sessionId)))
@@ -126,20 +145,24 @@ const server=http.createServer(async(req,res)=>{
   if(req.method==='GET'){
     if(segment){
       check(visible && worker.info(video).hls,404)
-      const file=join(media,id,segment[2])
-      check(fs.existsSync(file),404)
+      const file=join(media,id,segment[2]), {handle}=await openMedia(file)
+      // Finished VOD segments never change. Live playlists must stay fresh.
+      if(video.kind!=='live'&&file.endsWith('.ts'))res.setHeader('Cache-Control','private, max-age=86400')
       res.setHeader('Content-Type',file.endsWith('.ts')?'video/mp2t':'application/vnd.apple.mpegurl')
-      return await pipeline(fs.createReadStream(file),res)
+      return await pipeline(handle.createReadStream(),res)
     }
     if(path==='/hls.js'){
       res.setHeader('Content-Type','text/javascript')
-      const file='node_modules/hls.js/dist/hls.min.js'
-      return res.end(fs.existsSync(file)?fs.readFileSync(file):'')
+      // Pinned library version, about 400 KB: let browsers keep it.
+      if(hlsScript)res.setHeader('Cache-Control','public, max-age=604800')
+      return res.end(hlsScript)
     }
     if(['/','/admin','/account','/watch','/app.js'].includes(path)){
       res.setHeader('Content-Type',path==='/app.js'?'text/javascript':'text/html; charset=utf-8')
-      return res.end(fs.readFileSync(path==='/app.js'?'app.js':'index.html'))
+      return res.end(path==='/app.js'?appScript:page)
     }
+    // Studio polls worker status. Skip building the full catalog for it.
+    if(path==='/api'&&url.searchParams.has('workers'))return json({owner,workers:owner?worker.workers():[]})
     if(path==='/api'||path==='/v1/catalog')return json({role,name,player,owner,workers:owner?worker.workers():[],setupRequired:!auth.initialized(),
       profile:name&&auth.find(name)?.email?{full:auth.find(name).full,email:auth.find(name).email,twoFactor:!!auth.find(name).secret,keys:sql('SELECT COUNT(*) AS n FROM credentials WHERE name=?').get(name).n}:null,canLive:!!player||env.INGEST_KEY?.length>=24,
       videos:sql(catalog+" WHERE v.status='public' OR ? OR d.owner=? ORDER BY featured DESC,created DESC").all(staff?1:0,creator?name:null).map(worker.info),
@@ -152,21 +175,21 @@ const server=http.createServer(async(req,res)=>{
       audit:owner?sql('SELECT * FROM audit ORDER BY rowid DESC LIMIT 50').all():[]})
     check(visible && video.kind==='video' && ['/media','/poster'].includes(path),404)
     const poster=path==='/poster', file=media+'/'+id+(poster?'.jpg':'.mp4')
-    const size=fs.statSync(file).size
+    const {handle,size}=await openMedia(file)
+    res.setHeader('Cache-Control',video.status==='public'?'private, max-age=3600':'private, no-cache')
     let start=0,end=size-1
     res.setHeader('Accept-Ranges','bytes')
     if(req.headers.range){
       const match=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range)
-      check(match && (match[1]||match[2]),416)
-      start=match[1]?+match[1]:Math.max(0,size-Number(match[2]))
-      if(match[1]&&match[2])end=Math.min(end,+match[2])
-      check(start<=end,416)
+      start=match?.[1]?+match[1]:Math.max(0,size-Number(match?.[2]))
+      if(match?.[1]&&match[2])end=Math.min(end,+match[2])
+      if(!match||!(match[1]||match[2])||!(start<=end)){await handle.close();check(false,416)}
       res.statusCode=206
       res.setHeader('Content-Range',`bytes ${start}-${end}/${size}`)
     }
     res.setHeader('Content-Type',poster?'image/jpeg':'video/mp4')
     res.setHeader('Content-Length',end-start+1)
-    return await pipeline(fs.createReadStream(file,{start,end}),res)
+    return await pipeline(handle.createReadStream({start,end}),res)
   }
   check(req.method==='POST' && (req.headers.origin===origin || (!req.headers.origin && (bearer || path==='/v1/session'))),403)
   const key=req.socket.remoteAddress+path
