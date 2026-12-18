@@ -13,7 +13,16 @@ fail(){ echo "$*" >&2; exit 1; }
 mounted(){ /sbin/mount | grep -F '@192.168.68.25/GETLIVE on /Volumes/GETLIVE (smbfs,' >/dev/null; }
 ensure(){
  if ! mounted; then
-  /usr/bin/osascript -e 'with timeout of 45 seconds' -e 'mount volume "smb://192.168.68.25/GETLIVE"' -e 'end timeout'
+  echo "$(date) Waiting for Synology GETLIVE"
+  for attempt in {1..20}; do
+   mounted && break
+   if /usr/bin/nc -z -G 2 192.168.68.25 445 >/dev/null 2>&1; then
+    /usr/bin/open -g 'smb://192.168.68.25/GETLIVE' || true
+    break
+   fi
+   sleep 2
+  done
+  for attempt in {1..20}; do mounted && break; sleep 2; done
  fi
  mounted || fail "GETLIVE SMB unavailable. Open smb://192.168.68.25/GETLIVE and save the login in Keychain."
  local marker
@@ -27,8 +36,16 @@ mainhost(){
  grep -Fxq "MEDIA_PATH=$nas/media" .env && grep -Fxq "LIBRARY_PATH=$nas/imports" .env || fail 'Unexpected storage paths'
  ensure
  [ "$(cat "$nas/imports/.getlive-id")" = "$NAS_ID" ] || fail "Wrong imports share"
- docker info >/dev/null 2>&1 || orb start
- docker info >/dev/null
+ if ! docker info >/dev/null 2>&1; then
+  echo "$(date) Waiting for OrbStack"
+  /usr/bin/open -g -a OrbStack || true
+  for attempt in {1..30}; do
+   if [ "$attempt" -eq 5 ]; then orb start || true; fi
+   if docker info >/dev/null 2>&1; then return 0; fi
+   sleep 2
+  done
+  fail "OrbStack unavailable. Check its desktop startup and Docker context."
+ fi
 }
 healthy(){ curl -fsS --max-time 5 "$base/v1/catalog" >/dev/null 2>&1; }
 waitready(){
@@ -162,7 +179,45 @@ deploy(){
  echo "$rev" > "$state/deployed"
  echo "Deployed $rev"
 }
+recover_local(){
+ if healthy; then return 0; fi
+ echo "$(date) Starting GET.live"
+ if docker compose up -d --no-build live && waitready; then return 0; fi
+ mainhost
+ healthy && return 0
+ echo "$(date) Restoring container with verified NAS mounts"
+ docker compose up -d --no-build --force-recreate live
+ waitready || fail 'GET.live unavailable. Check docker compose logs live.'
+}
+ensure_tunnel(){
+ [ -s "$state/tunnel-id" ] && [ -s "$state/tunnel.yml" ] || return 0
+ local service="gui/$(id -u)/link.getcdn.live.tunnel"
+ if ! launchctl print "$service" >/dev/null 2>&1; then
+  agent tunnel
+ elif ! launchctl print "$service" | grep -E '^[[:space:]]*state = running' >/dev/null; then
+  launchctl kickstart "$service" || echo 'Check tunnel.log' >&2
+ fi
+}
 case "${1:-}" in
+ recover)
+  launchctl print "gui/$(id -u)" >/dev/null 2>&1 || fail 'Sign in at the M6 desktop first, then retry.'
+  mainhost
+  recover_local
+  echo 'PASS local API and Synology'
+  ensure_tunnel
+  agent supervise
+  if [ -s "$state/tunnel-id" ]; then
+   for attempt in {1..12}; do
+    if curl -fsS --max-time 5 https://live.getcdn.link/v1/catalog 2>/dev/null | grep -F '"setupRequired":false' >/dev/null; then
+     echo 'PASS public catalog'
+     exit 0
+    fi
+    sleep 3
+   done
+   fail 'Local API recovered. Public catalog unavailable. Inspect tunnel.log.'
+  fi
+  ;;
+
  install)
   mainhost
   healthy || fail 'Start GET.live before installing automation'
@@ -176,7 +231,7 @@ case "${1:-}" in
   ;;
  repair-supervisor)
   mainhost
-  healthy || fail 'Check local API first'
+  recover_local
   rm -f "$state/supervisor-ok"
   touch "$state/check-backup"
   echo 0 > "$state/poll"
@@ -194,14 +249,8 @@ case "${1:-}" in
   ;;
  supervise)
   mainhost
-  if ! healthy; then
-   docker compose up -d --no-build live
-   if ! waitready; then
-    ensure
-    docker compose up -d --no-build --force-recreate live
-    waitready || fail 'GET.live unavailable'
-   fi
-  fi
+  recover_local
+  ensure_tunnel
   if [ "$(date +%H)" -ge 3 ] && [ "$(cat "$state/last-backup" 2>/dev/null || true)" != "$(date +%F)" ]; then backup; fi
   if [ -f "$state/check-backup" ]; then
    backup
