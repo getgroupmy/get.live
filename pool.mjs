@@ -98,19 +98,10 @@ export async function serve(name,media,encode,ready,once=false){
   const at=Date.now()
   try{
    if(at-previous>=8000||previousKey!==key){
-    const base=join(media,'.workers')
     const stamp=Math.max(previous+1,at)
     fs.writeFileSync(path+'.pulse-'+stamp,JSON.stringify({at:stamp,key}),{flag:'wx'})
     previous=stamp
     previousKey=key
-    if(at-cleanup>=60000){
-     cleanup=at
-     for(const file of snapshots(base,name)){
-      if(Number(file.slice(-13))<at-120000){
-       try{fs.unlinkSync(join(base,file))}catch(e){if(e.code!=='ENOENT')console.warn(name,'pulse cleanup',e.code)}
-      }
-     }
-    }
    }
    publish(path+'.heartbeat',{at,key})
   }
@@ -119,7 +110,31 @@ export async function serve(name,media,encode,ready,once=false){
    console.warn(name,'heartbeat busy, retrying on next pulse')
    return false
   }
+  tidy(at)
   return true
+ }
+ // Remove old pulse snapshots after the heartbeat is out, a bounded batch
+ // at a time. The NAS can refuse deletes (EBUSY) while it still holds a
+ // dead session's handles; that must never delay the heartbeat, and one
+ // summary line replaces a log line per file.
+ // Files the NAS refused are skipped for half an hour so newer ones go.
+ const stuck=new Set()
+ let stuckSince=0
+ const tidy=at=>{
+  if(at-cleanup<60000)return
+  cleanup=at
+  if(at-stuckSince>1800000){stuck.clear();stuckSince=at}
+  const base=join(media,'.workers')
+  let old
+  try{old=snapshots(base,name).filter(f=>Number(f.slice(-13))<at-120000&&!stuck.has(f)).reverse().slice(0,200)}
+  catch(e){console.warn(name,'pulse cleanup',e.code);return}
+  const failed={}
+  for(const file of old){
+   if(Date.now()-at>5000)break
+   try{fs.unlinkSync(join(base,file))}catch(e){if(e.code!=='ENOENT'){stuck.add(file);failed[e.code]=(failed[e.code]||0)+1}}
+  }
+  const codes=Object.entries(failed)
+  if(codes.length)console.warn(name,'pulse cleanup skipped',codes.map(([c,n])=>n+' '+c).join(', '))
  }
  const timer=setInterval(pulse,10000)
  try{
