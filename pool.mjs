@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHmac,timingSafeEqual} from 'node:crypto'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 
@@ -25,30 +25,40 @@ function publish(file,obj){
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const workers=['m4-1','m4-2']
 const fresh=(beat,now)=>beat&&Math.abs(now-beat.at)<60000
-// SMB clients may retain an older version of the fixed heartbeat.
-// Also publish immutable snapshots with new names, keeping two minutes.
-function snapshots(base,name){
+// Workers report over HTTPS, not by creating files. OrbStack on the M6 keeps
+// every file it has seen on the SMB share open, so the NAS refused to delete the
+// old one-file-per-pulse snapshots. Tens of thousands piled up and listing them
+// froze the site. The message is signed with the shared NAS identity.
+export const signBeat=(secret,body)=>createHmac('sha256',secret).update('getlive-beat\n'+body).digest('hex')
+const snapshots=(base,name)=>{
  const prefix=name+'.pulse-'
- return fs.readdirSync(base).filter(f=>f.startsWith(prefix)&&/^\d{13}$/.test(f.slice(prefix.length))).sort().reverse()
+ return fs.readdirSync(base).filter(f=>f.startsWith(prefix)&&/^\d{13}$/.test(f.slice(prefix.length))).sort()
 }
-export function heartbeat(base,name){
- const fixed=read(join(base,name+'.heartbeat'))
- try{
-  for(const file of snapshots(base,name)){
-   const at=Number(file.slice(-13))
-   if(at<=(fixed?.at||0))break
-   const shot=read(join(base,file))
-   if(shot?.at===at)return shot
-  }
- }catch{}
- return fixed
-}
-export function pool(sql,media){
+export function pool(sql,media,secret=process.env.NAS_ID){
  const base=join(media,'.workers')
  fs.mkdirSync(base,{recursive:true})
- const running=new Map()
+ const running=new Map(), beats=new Map()
+ // The fixed heartbeat file is only a fallback. The container may see an old copy.
+ const heartbeat=name=>{
+  const sent=beats.get(name), file=read(join(base,name+'.heartbeat'))
+  return sent&&sent.at>=(file?.at||0)-60000?sent:file
+ }
+ // Returns false for anything unsigned, malformed, old or replayed.
+ function accept(body,signature,now=Date.now()){
+  if(!secret||!/^[a-f0-9]{64}$/.test(signature||''))return false
+  if(!timingSafeEqual(Buffer.from(signature,'hex'),Buffer.from(signBeat(secret,body),'hex')))return false
+  let beat
+  try{beat=JSON.parse(body)}catch{return false}
+  const {name,at,key,result}=beat||{}
+  if(!workers.includes(name)||!Number.isSafeInteger(at)||Math.abs(now-at)>=60000)return false
+  if(key!==null&&!uuid.test(key))return false
+  if(result!==null&&!(uuid.test(result?.key)&&typeof result.ok==='boolean'))return false
+  if(at<=(beats.get(name)?.sent||0))return false
+  beats.set(name,{at:now,sent:at,key,result})
+  return true
+ }
  const status=()=>workers.map(name=>{
-  const beat=heartbeat(base,name)
+  const beat=heartbeat(name)
   return {name,online:!!fresh(beat,Date.now()),video:running.get(name)?.id||null}
  })
  for(const name of workers)fs.rmSync(join(base,name+'.job'),{force:true})
@@ -56,10 +66,10 @@ export function pool(sql,media){
   for(const name of workers){
    const path=join(base,name)
    const current=running.get(name)
-   const beat=heartbeat(base,name)
+   const beat=heartbeat(name)
    if(current){
     const {id,key,started}=current
-    const done=read(path+'.result')
+    const done=beat?.result?.key===key?beat.result:read(path+'.result')
     const valid=sql("SELECT 1 FROM details WHERE video=? AND job='encoding'").get(id)
     const staged=join(base,key)
     if(valid&&done?.key===key&&done.ok&&fs.existsSync(join(staged,'index.m3u8'))){
@@ -85,26 +95,30 @@ export function pool(sql,media){
    sql("UPDATE details SET job='encoding' WHERE video=?").run(id)
   }
  }
- return {tick,status}
+ return {tick,status,accept}
 }
 
-export async function serve(name,media,encode,ready,once=false){
+export async function serve(name,media,encode,ready,once=false,send=null){
  if(!workers.includes(name))throw Error('Choose m4-1 or m4-2')
  const path=join(media,'.workers',name)
- let key=null
- let previous=0,previousKey,cleanup=0
+ let key=null, result=null, cleanup=0, sending=null, failing=false, last=0
+ const report=()=>{
+  if(!send||sending)return sending
+  last=Math.max(last+1,Date.now())
+  sending=Promise.resolve(send({name,at:last,key,result})).then(()=>{
+   if(failing)console.log(name,'reporting to GET.live again')
+   failing=false
+  },e=>{
+   if(!failing)console.warn(name,'could not report to GET.live, retrying:',e.message)
+   failing=true
+  }).finally(()=>{sending=null})
+  return sending
+ }
  const pulse=()=>{
   if(!ready())throw Error('Storage unavailable')
   const at=Date.now()
-  try{
-   if(at-previous>=8000||previousKey!==key){
-    const stamp=Math.max(previous+1,at)
-    fs.writeFileSync(path+'.pulse-'+stamp,JSON.stringify({at:stamp,key}),{flag:'wx'})
-    previous=stamp
-    previousKey=key
-   }
-   publish(path+'.heartbeat',{at,key})
-  }
+  report()
+  try{publish(path+'.heartbeat',{at,key})}
   catch(e){
    if(!['EBUSY','EAGAIN','EEXIST'].includes(e.code))throw e
    console.warn(name,'heartbeat busy, retrying on next pulse')
@@ -113,7 +127,7 @@ export async function serve(name,media,encode,ready,once=false){
   tidy(at)
   return true
  }
- // Remove old pulse snapshots after the heartbeat is out, a bounded batch
+ // Remove pulse snapshots left by older versions after the heartbeat is out, a bounded batch
  // at a time. The NAS can refuse deletes (EBUSY) while it still holds a
  // dead session's handles; that must never delay the heartbeat, and one
  // summary line replaces a log line per file.
@@ -126,11 +140,13 @@ export async function serve(name,media,encode,ready,once=false){
   if(at-stuckSince>1800000){stuck.clear();stuckSince=at}
   const base=join(media,'.workers')
   let old
-  try{old=snapshots(base,name).filter(f=>Number(f.slice(-13))<at-120000&&!stuck.has(f)).reverse().slice(0,200)}
+  try{old=snapshots(base,name).filter(f=>Number(f.slice(-13))<at-120000&&!stuck.has(f)).slice(0,200)}
   catch(e){console.warn(name,'pulse cleanup',e.code);return}
-  const failed={}
+  // Time only the deletes. A slow listing must not use up the allowance, or
+  // nothing is deleted and the listing gets slower still.
+  const failed={}, started=Date.now()
   for(const file of old){
-   if(Date.now()-at>5000)break
+   if(Date.now()-started>5000)break
    try{fs.unlinkSync(join(base,file))}catch(e){if(e.code!=='ENOENT'){stuck.add(file);failed[e.code]=(failed[e.code]||0)+1}}
   }
   const codes=Object.entries(failed)
@@ -152,10 +168,10 @@ export async function serve(name,media,encode,ready,once=false){
     const valid=()=>ready()&&read(path+'.job')?.key===key
     try{
      await encode(job.id,dest,valid,job.max)
-     if(valid())publish(path+'.result',{key,ok:true})
+     if(valid()){publish(path+'.result',{key,ok:true});result={key,ok:true}}
     }catch(e){
      console.error(e.message)
-     if(valid())publish(path+'.result',{key,ok:false})
+     if(valid()){publish(path+'.result',{key,ok:false});result={key,ok:false}}
     }finally{
      if(ready()&&(!valid()||read(path+'.result')?.ok===false))fs.rmSync(dest,{force:true,recursive:true})
      key=null
@@ -163,5 +179,5 @@ export async function serve(name,media,encode,ready,once=false){
    }
    if(!once)await sleep(4000)
   }while(!once)
- }finally{clearInterval(timer)}
+ }finally{clearInterval(timer);await sending}
 }

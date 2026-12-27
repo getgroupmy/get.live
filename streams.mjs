@@ -43,6 +43,7 @@ export function streams(sql,media,check,storageReady=()=>true){
  setInterval(tick,500).unref()
  return {
    workers:()=>remote?.status()||[],
+   beat:(body,signature)=>!!remote?.accept(body,signature),
    cancel(id){active.get(id)?.kill();remove(id)},
    async live(id,req){
      check(!active.has(id),409)

@@ -157,6 +157,12 @@ PLIST
  launchctl bootout "$domain/$label" 2>/dev/null || true
  launchctl bootstrap "$domain" "$file"
 }
+# Read on the Mac, not in the container, which may see an old copy.
+beatage(){
+ local at
+ at=$(sed -n 's/.*"at":\([0-9]\{10\}\).*/\1/p' "$nas/media/.workers/$1.heartbeat" 2>/dev/null) || true
+ echo $(( $(date +%s) - ${at:-0} ))
+}
 workers(){
  export NAS_ID=$(cat "$state/id")
  [[ "$NAS_ID" =~ ^[a-f0-9]{32}$ ]] || fail 'Missing NAS identity'
@@ -283,26 +289,15 @@ case "${1:-}" in
   ;;
  pulses)
   mainhost
-  docker compose exec -T live node -e '
-   const fs=require("fs"),beat=require("./pool.mjs").heartbeat, last={}
-   let count=0
-   function sample(){
-    for(const name of ["m4-1","m4-2"]){
-     try{
-      const {at,key}=(beat?beat("/media/.workers",name):JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat")))
-      const age=Math.round((Date.now()-at)/1000)
-      console.log(name,"age",age+"s",count?(at>last[name]?"advanced":"unchanged"):"baseline",key?"busy":"idle")
-      last[name]=at
-     }catch(e){console.log(name,e.code||"invalid heartbeat")}
-    }
-    if(++count<7)setTimeout(sample,15000)
-   }
-   sample()'
+  for i in {1..7}; do for name in m4-1 m4-2; do echo "$name last file heartbeat $(beatage "$name")s ago"; done; [ "$i" = 7 ] || sleep 15; done
   ;;
  status)
   mainhost
   docker compose ps
-  docker compose exec -T live node -e 'const fs=require("fs"),beat=require("./pool.mjs").heartbeat;for(const name of ["m4-1","m4-2"]){try{const x=(beat?beat("/media/.workers",name):JSON.parse(fs.readFileSync("/media/.workers/"+name+".heartbeat")));console.log(name,Math.abs(Date.now()-x.at)<60000?"online":"stale")}catch{console.log(name,"no heartbeat")}}'
+  for name in m4-1 m4-2; do
+   age=$(beatage "$name")
+   if [ "$age" -ge -60 ] && [ "$age" -lt 60 ]; then echo "$name online"; else echo "$name stale"; fi
+  done
   echo "Last verified snapshot date: $(cat "$state/last-backup" 2>/dev/null || echo none)"
   ;;
  backup) mainhost; backup ;;
