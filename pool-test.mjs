@@ -63,6 +63,21 @@ try{
   assert.equal(sql('SELECT job FROM details WHERE video=?').get(video).job,'ready')
   assert(fs.existsSync(dir+'/'+video+'/index.m3u8'))
  }
+ // With no local encoder, a video both Macs refuse ends as failed.
+ {
+  process.env.LOCAL_ENCODE='0'
+  for(const n of ['m4-1','m4-2'])for(const e of ['.heartbeat','.result'])fs.rmSync(dir+'/.workers/'+n+e,{force:true})
+  const q=pool(sql,dir,secret), video=randomUUID(), state=()=>sql('SELECT job FROM details WHERE video=?').get(video).job
+  let at=Date.now()
+  const send=o=>{const body=JSON.stringify({name:'m4-1',at:++at,key:null,result:null,...o});assert(q.accept(body,signBeat(secret,body)))}
+  sql("INSERT INTO details VALUES(?,'queued')").run(video)
+  for(const after of ['queued','failed']){
+   send({});q.tick();assert.equal(state(),'encoding')
+   const {key}=JSON.parse(fs.readFileSync(dir+'/.workers/m4-1.job'))
+   send({result:{key,ok:false}});q.tick();assert.equal(state(),after)
+  }
+  delete process.env.LOCAL_ENCODE
+ }
  const id=randomUUID()
  sql("INSERT INTO details VALUES(?,'queued')").run(id)
  const f=pool(sql,dir,secret) // no reports yet: falls back to the heartbeat files

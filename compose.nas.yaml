@@ -1,0 +1,45 @@
+# GET.live running on the Synology itself. Media is a local folder, not SMB.
+# Used by nas.sh. The tunnel container replaces cloudflared on the M6.
+name: getlive
+services:
+  live:
+    build: .
+    image: getlive:nas
+    init: true
+    restart: unless-stopped
+    user: "${PUID:?}:${PGID:?}"
+    environment:
+      ADMIN_KEY: ${ADMIN_KEY:?}
+      INGEST_KEY: ${INGEST_KEY:-}
+      EDITOR_KEY: ${EDITOR_KEY:-}
+      PLAYER_ORIGIN: ${PLAYER_ORIGIN:-}
+      ORIGIN: ${ORIGIN:?}
+      MAX_HEIGHT: ${MAX_HEIGHT:-2160}
+      MAX_BYTES: ${MAX_BYTES:-2147483648}
+      LIBRARY: /library
+      NAS_ID: ${NAS_ID:?}
+      WORKER_POOL: "1"
+      # Videos wait for a Mac. The NAS processor is too small to convert them.
+      LOCAL_ENCODE: ${LOCAL_ENCODE:-0}
+    volumes:
+      - ${ROOT:?}/data:/data
+      - ${SHARE:?}/imports:/library:ro
+      - ${SHARE:?}/media:/media
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:8170/v1/catalog').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+  tunnel:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    restart: unless-stopped
+    user: "${PUID:?}:${PGID:?}"
+    command: tunnel --no-autoupdate --config /etc/getlive/tunnel.yml run
+    volumes:
+      - ${ROOT:?}/tunnel:/etc/getlive:ro
+    depends_on: [live]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]

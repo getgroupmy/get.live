@@ -31,3 +31,25 @@ The worker copy uses git archive and does not include .env or Cloudflare credent
 Stop a job on its host using launchctl bootout "gui/$(id -u)/link.getcdn.live.supervise" and replace supervise with tunnel, m4-1 or m4-2 as appropriate. Remove the corresponding plist from ~/Library/LaunchAgents to keep it disabled at login. Removing the public route in Cloudflare and stopping the tunnel prevents public access. Restore the previous ORIGIN and run docker compose up -d live to return to local use.
 
 For a database restore stop the supervisor and the live service. Verify the chosen snapshot with sqlite3 FILE 'PRAGMA integrity_check;' and recover to a separate Docker volume first. Use a matching app version and media snapshot. Keep the original volume intact until the restored data has been checked. Never use docker compose down -v for an upgrade.
+
+## Running on the Synology
+
+GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The two M4 Macs still convert videos and reach the files over SMB. The M6 is no longer needed to serve the site. Set LOCAL_ENCODE=1 in /volume1/docker/getlive/env only if the NAS should convert videos when no Mac is free. It is slow at this. A video that fails twice is marked failed.
+
+Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never forwarded from the internet), and a DSM administrator with read and write access to GETLIVE and docker. On the M6, in ~/get.live:
+
+    NAS=kabeer@192.168.68.25 bash move-to-nas.sh prepare
+    NAS=kabeer@192.168.68.25 bash move-to-nas.sh switch
+
+prepare builds and tests the NAS copy without touching the live site. switch takes the site offline for a minute or two, copies the database, checks it, and returns to the M6 by itself if anything fails. The same tunnel is reused, so DNS does not change. back returns to the M6 later with the database as it was at the switch. Anything added after the switch stays only in the NAS copy and its backup.
+
+After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. To update GET.live, pull main on the M6 and run prepare again. Updates are no longer automatic.
+
+In DSM, Control Panel, Task Scheduler, add two tasks that run as root:
+
+    every 5 minutes   bash /volume1/docker/getlive/app/nas.sh check
+    daily at 03:00    bash /volume1/docker/getlive/app/nas.sh backup
+
+The database and its backups are then on the same NAS. Copy GETLIVE/backups and /volume1/docker/getlive/env somewhere else as well. Both hold secrets.
+
+nas.sh tidy counts old worker check-in files and nas.sh tidy delete removes them.

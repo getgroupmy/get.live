@@ -37,7 +37,7 @@ const snapshots=(base,name)=>{
 export function pool(sql,media,secret=process.env.NAS_ID){
  const base=join(media,'.workers')
  fs.mkdirSync(base,{recursive:true})
- const running=new Map(), beats=new Map()
+ const running=new Map(), beats=new Map(), refused=new Map()
  // The fixed heartbeat file is only a fallback. The container may see an old copy.
  const heartbeat=name=>{
   const sent=beats.get(name), file=read(join(base,name+'.heartbeat'))
@@ -79,8 +79,14 @@ export function pool(sql,media,secret=process.env.NAS_ID){
      console.log(name,'completed',id)
     }else if(valid){
      if(done?.key!==key&&fresh(beat,now)&&now-started<86400000&&(beat.key===key||now-started<60000))continue
-     sql("UPDATE details SET job='queued' WHERE video=?").run(id)
-     console.warn(name,'returned job to local queue',id)
+     // Without a local encoder nothing else would ever mark a bad video as
+     // failed, and it would go round the Macs forever.
+     const bad=done?.key===key&&!done.ok&&process.env.LOCAL_ENCODE==='0'
+     if(bad)refused.set(id,(refused.get(id)||0)+1)
+     const failed=refused.get(id)>=2
+     if(failed)refused.delete(id)
+     sql('UPDATE details SET job=? WHERE video=?').run(failed?'failed':'queued',id)
+     console.warn(name,failed?'could not convert':'returned job to queue',id)
     }
     fs.rmSync(path+'.job',{force:true})
     running.delete(name)
