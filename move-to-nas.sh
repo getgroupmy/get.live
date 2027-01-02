@@ -57,9 +57,11 @@ case "${1:-}" in
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   mkdir "$tmp/app" "$tmp/tunnel" "$tmp/data"
   git archive HEAD | tar x -C "$tmp/app"
-  owner=$(ssh "$nas" 'id -u; id -g') || fail "Cannot sign in to $nas. Turn on SSH in DSM and set NAS=user@192.168.68.25"
+  # DSM gives shared folders to the administrators group (101), not to the user.
+  owner=$(ssh "$nas" 'id -u; id -G | tr " " "\n" | grep -x 101 || id -g') || fail "Cannot sign in to $nas. Turn on SSH in DSM and set NAS=user@192.168.68.25"
   { grep -E '^(ADMIN_KEY|EDITOR_KEY|INGEST_KEY|PLAYER_ORIGIN|ORIGIN|MAX_HEIGHT|MAX_BYTES|NAS_ID)=' .env
-    printf 'PUID=%s\nPGID=%s\n' $owner; } > "$tmp/env"
+    printf 'PUID=%s\nPGID=%s\n' $owner
+    echo "LOCAL_ENCODE=${LOCAL_ENCODE:-1}"; } > "$tmp/env"
   cp "$creds" "$tmp/tunnel/credentials.json"
   printf 'tunnel: %s\ncredentials-file: /etc/getlive/credentials.json\ningress:\n  - hostname: %s\n    service: http://live:8170\n  - service: http_status:404\n' "$id" "$host" > "$tmp/tunnel/tunnel.yml"
   ssh "$nas" "umask 077; mkdir -p $root && cd $root && rm -rf app && tar xf -" < <(tar c -C "$tmp" .)

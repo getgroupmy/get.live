@@ -34,7 +34,7 @@ For a database restore stop the supervisor and the live service. Verify the chos
 
 ## Running on the Synology
 
-GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The two M4 Macs still convert videos and reach the files over SMB. The M6 is no longer needed to serve the site. Set LOCAL_ENCODE=1 in /volume1/docker/getlive/env only if the NAS should convert videos when no Mac is free. It is slow at this. A video that fails twice is marked failed.
+GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The NAS converts videos itself, slowly, so no Mac needs the SMB login. To have videos wait for the M4 workers instead, run prepare with LOCAL_ENCODE=0 and keep those workers installed. A video that fails twice is then marked failed. Reserve the NAS address in the router. A second device using it makes GET.live drop out.
 
 Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never forwarded from the internet), and a DSM administrator with read and write access to GETLIVE and docker. On the M6, in ~/get.live:
 
