@@ -17,22 +17,58 @@ for folder in media imports; do
 done
 catalog(){ dc exec -T live node -e 'fetch("http://127.0.0.1:8170/v1/catalog",{signal:AbortSignal.timeout(8000)}).then(async r=>{if(!r.ok||(await r.json()).setupRequired!==false)process.exit(1)},()=>process.exit(1))' >/dev/null 2>&1; }
 waitready(){ local i; for i in {1..45}; do if catalog; then return 0; fi; sleep 2; done; return 1; }
+probe(){
+ # Prove the container's user can really use the share before anything moves.
+ dc run --rm --no-deps -T live node -e '
+  const fs=require("fs"),id=process.env.NAS_ID
+  for(const d of ["/media","/library"])if(fs.readFileSync(d+"/.getlive-id","utf8")!==id)throw Error("Identity mismatch in "+d)
+  fs.mkdirSync("/media/.workers",{recursive:true})
+  for(const base of ["/media","/media/.workers"]){
+   const p=base+"/.probe-"+process.pid
+   fs.mkdirSync(p);fs.writeFileSync(p+"/a","x");fs.renameSync(p,p+".ok");fs.rmSync(p+".ok",{recursive:true})
+  }
+  fs.writeFileSync("/data/.probe","x");fs.rmSync("/data/.probe")
+  for(const e of fs.readdirSync("/media",{withFileTypes:true}))fs.accessSync("/media/"+e.name,fs.constants.R_OK|(e.isDirectory()?fs.constants.W_OK|fs.constants.X_OK:0))'
+}
+backup(){
+ local final
+ [ -d "$SHARE/backups" ] && [ ! -L "$SHARE/backups" ] || fail 'Missing backups folder'
+ final="$SHARE/backups/getlive-$(date +%Y%m%d-%H%M%S).db"
+ # snapshot.mjs checks the copy's integrity before it sends it.
+ dc exec -T live node --input-type=module < snapshot.mjs > "$final.partial" || { rm -f "$final.partial"; fail 'Backup failed'; }
+ [ -s "$final.partial" ] || { rm -f "$final.partial"; fail 'Backup failed'; }
+ mv "$final.partial" "$final"
+ echo "Verified backup: $final"
+}
 case "${1:-}" in
  build)
   dc build live
   dc pull -q tunnel
-  # Prove the container's user can really use the share before anything moves.
-  dc run --rm --no-deps -T live node -e '
-   const fs=require("fs"),id=process.env.NAS_ID
-   for(const d of ["/media","/library"])if(fs.readFileSync(d+"/.getlive-id","utf8")!==id)throw Error("Identity mismatch in "+d)
-   fs.mkdirSync("/media/.workers",{recursive:true})
-   for(const base of ["/media","/media/.workers"]){
-    const p=base+"/.probe-"+process.pid
-    fs.mkdirSync(p);fs.writeFileSync(p+"/a","x");fs.renameSync(p,p+".ok");fs.rmSync(p+".ok",{recursive:true})
-   }
-   fs.writeFileSync("/data/.probe","x");fs.rmSync("/data/.probe")
-   for(const e of fs.readdirSync("/media",{withFileTypes:true}))fs.accessSync("/media/"+e.name,fs.constants.R_OK|(e.isDirectory()?fs.constants.W_OK|fs.constants.X_OK:0))'
+  probe
   echo 'PASS: GET.live can read and write its folders on this NAS'
+  ;;
+ update)
+  # Run from app.new, uploaded by update-nas.sh. The old code stays until the new one answers.
+  [ "$(basename "$PWD")" = app.new ] && [ -f "$ROOT/app/nas.sh" ] || fail 'Use update-nas.sh on a Mac'
+  if catalog; then backup; else echo 'GET.live is not answering, so no backup was made first'; fi
+  docker tag getlive:nas getlive:previous
+  restore(){
+   trap - EXIT
+   echo 'Update failed. Putting the previous version back.' >&2
+   docker tag getlive:previous getlive:nas
+   cd "$ROOT/app" && dc up -d --no-build live && waitready && echo 'The previous version is running again' >&2
+   exit 1
+  }
+  trap restore EXIT
+  dc build live
+  probe
+  dc up -d --no-build live
+  waitready || { dc logs --tail 30 live >&2; fail 'The new version did not become ready'; }
+  trap - EXIT
+  rm -rf "$ROOT/app.old"
+  mv "$ROOT/app" "$ROOT/app.old" && mv "$ROOT/app.new" "$ROOT/app"
+  rm -rf "$ROOT/app.old"
+  echo 'PASS: GET.live updated on this NAS'
   ;;
  start-app)
   [ -s "$ROOT/data/live.db" ] || fail 'No database yet. Run move-to-nas.sh switch on the M6.'
@@ -51,14 +87,7 @@ case "${1:-}" in
   waitready || fail 'Still not answering after a restart'
   ;;
  backup)
-  [ -d "$SHARE/backups" ] && [ ! -L "$SHARE/backups" ] || fail 'Missing backups folder'
-  final="$SHARE/backups/getlive-$(date +%Y%m%d-%H%M%S).db"
-  trap 'rm -f "$final.partial"' EXIT
-  # snapshot.mjs checks the copy's integrity before it sends it.
-  dc exec -T live node --input-type=module < snapshot.mjs > "$final.partial"
-  [ -s "$final.partial" ] || fail 'Backup failed'
-  mv "$final.partial" "$final"
-  echo "Verified backup: $final"
+  backup
   ;;
  tidy)
   # Old check-in files only: m4-1.pulse-<13 digits>. Shows the count unless told to delete.
@@ -70,5 +99,5 @@ case "${1:-}" in
   dc ps
   if catalog; then echo 'GET.live answering'; else echo 'GET.live NOT answering'; fi
   ;;
- *) fail 'Use build, start-app, start-tunnel, stop, check, backup, tidy [delete] or status' ;;
+ *) fail 'Use build, update, start-app, start-tunnel, stop, check, backup, tidy [delete] or status' ;;
 esac

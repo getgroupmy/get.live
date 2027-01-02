@@ -43,7 +43,11 @@ Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never for
 
 prepare builds and tests the NAS copy without touching the live site. switch takes the site offline for a minute or two, copies the database, checks it, and returns to the M6 by itself if anything fails. The same tunnel is reused, so DNS does not change. back returns to the M6 later with the database as it was at the switch. Anything added after the switch stays only in the NAS copy and its backup.
 
-After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. To update GET.live, pull main on the M6 and run prepare again. Updates are no longer automatic.
+After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. Updates are no longer automatic. To install the latest main, run this on any Mac that can reach the NAS and GitHub. It needs no files from the M6:
+
+    cd ~/get.live && bash update-nas.sh
+
+It backs up the database, builds the new version, and returns to the previous one if the new one does not answer. Settings, database and videos on the NAS are not replaced. NAS=user@192.168.68.25 selects another login.
 
 In DSM, Control Panel, Task Scheduler, add two tasks that run as root:
 
