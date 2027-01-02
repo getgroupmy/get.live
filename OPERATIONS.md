@@ -23,7 +23,7 @@ The worker copy uses git archive and does not include .env or Cloudflare credent
 - The M6 supervisor checks the SMB mount and marker and the catalog once a minute. It attempts a Keychain mount, starts OrbStack and recovers the container when needed. Login prompts, stale SMB mounts, locked Keychain, sleep and OS access controls can require intervention. Verify recovery with a controlled login test.
 - The supervisor makes an immediate verified SQLite backup at install, daily after 03:00 local time and before automatic releases. It verifies integrity and compares the NAS copy with the local snapshot. No retention purge. Monitor free space. Originals, video output and .env require separate backups.
 - On the M6 the supervisor polls GitHub main every five minutes with noninteractive Git authentication. It refuses diverged history or tracked edits. No webhook or public runner is required. A failed build leaves the existing service running. A failed health check after deployment needs investigation. No automatic database downgrade. A deployment can interrupt streams. Check ~/.getlive-ops/supervise.log for authentication and build failures.
-- The M4s use native Node and CPU libx264. Each processes one VOD title at a time. The M6 handles overflow, live streams and all database updates. Heartbeats expire after 60 seconds. Unfinished leases are requeued on restart or worker loss. Staging folders use unique IDs on the NAS. Monitor for abandoned staging files after crashes. Upload two MP4 drafts together and refresh Studio to verify both workers. This is video-level parallelism, not splitting one title across machines.
+- The M4s use native Node and CPU libx264. Each processes one VOD title at a time. The M6 handles overflow, live streams and all database updates. Workers send signed check-ins to https://live.getcdn.link/worker/beat, with one small heartbeat file each on the NAS as a fallback. Heartbeats expire after 60 seconds. Unfinished leases are requeued on restart or worker loss. Staging folders use unique IDs on the NAS. Monitor for abandoned staging files after crashes. Upload two MP4 drafts together and refresh Studio to verify both workers. This is video-level parallelism, not splitting one title across machines.
 - Use bash operations.sh status on the M6. Run bash operations.sh backup to make an extra snapshot. Retry publication alone with bash operations.sh publish. After publication sign in at https://live.getcdn.link/admin because ORIGIN changes. Use the same hostname for passkeys. Check ~/.getlive-ops/tunnel.log and the corresponding m4-1.log or m4-2.log on each worker.
 
 ## Recovery
@@ -31,3 +31,25 @@ The worker copy uses git archive and does not include .env or Cloudflare credent
 Stop a job on its host using launchctl bootout "gui/$(id -u)/link.getcdn.live.supervise" and replace supervise with tunnel, m4-1 or m4-2 as appropriate. Remove the corresponding plist from ~/Library/LaunchAgents to keep it disabled at login. Removing the public route in Cloudflare and stopping the tunnel prevents public access. Restore the previous ORIGIN and run docker compose up -d live to return to local use.
 
 For a database restore stop the supervisor and the live service. Verify the chosen snapshot with sqlite3 FILE 'PRAGMA integrity_check;' and recover to a separate Docker volume first. Use a matching app version and media snapshot. Keep the original volume intact until the restored data has been checked. Never use docker compose down -v for an upgrade.
+
+## Running on the Synology
+
+GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The two M4 Macs still convert videos and reach the files over SMB. The M6 is no longer needed to serve the site. Set LOCAL_ENCODE=1 in /volume1/docker/getlive/env only if the NAS should convert videos when no Mac is free. It is slow at this. A video that fails twice is marked failed.
+
+Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never forwarded from the internet), and a DSM administrator with read and write access to GETLIVE and docker. On the M6, in ~/get.live:
+
+    NAS=kabeer@192.168.68.25 bash move-to-nas.sh prepare
+    NAS=kabeer@192.168.68.25 bash move-to-nas.sh switch
+
+prepare builds and tests the NAS copy without touching the live site. switch takes the site offline for a minute or two, copies the database, checks it, and returns to the M6 by itself if anything fails. The same tunnel is reused, so DNS does not change. back returns to the M6 later with the database as it was at the switch. Anything added after the switch stays only in the NAS copy and its backup.
+
+After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. To update GET.live, pull main on the M6 and run prepare again. Updates are no longer automatic.
+
+In DSM, Control Panel, Task Scheduler, add two tasks that run as root:
+
+    every 5 minutes   bash /volume1/docker/getlive/app/nas.sh check
+    daily at 03:00    bash /volume1/docker/getlive/app/nas.sh backup
+
+The database and its backups are then on the same NAS. Copy GETLIVE/backups and /volume1/docker/getlive/env somewhere else as well. Both hold secrets.
+
+nas.sh tidy counts old worker check-in files and nas.sh tidy delete removes them.

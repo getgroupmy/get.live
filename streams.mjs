@@ -31,6 +31,8 @@ export function streams(sql,media,check,storageReady=()=>true){
      nextPoll=Date.now()+4000
      try{if(storageReady())remote.tick()}catch(e){console.error('Pool error',e.message)}
    }
+   // On the NAS every conversion waits for a Mac.
+   if(remote&&process.env.LOCAL_ENCODE==='0')return
    if(working)return
    const id=sql("SELECT video FROM details WHERE job='queued' ORDER BY rowid LIMIT 1").get()?.video
    if(!id||!storageReady())return
@@ -43,6 +45,7 @@ export function streams(sql,media,check,storageReady=()=>true){
  setInterval(tick,500).unref()
  return {
    workers:()=>remote?.status()||[],
+   beat:(body,signature)=>!!remote?.accept(body,signature),
    cancel(id){active.get(id)?.kill();remove(id)},
    async live(id,req){
      check(!active.has(id),409)

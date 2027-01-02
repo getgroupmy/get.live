@@ -182,6 +182,15 @@ async function openMedia(file){
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,origin), path=url.pathname, segment=/^\/hls\/([a-f0-9-]+)\/((?:index|[0-9]+)\.(?:m3u8|ts))$/.exec(path), id=segment?.[1]||url.searchParams.get('id')||''
+  // Worker check-ins are signed and never touch the NAS or a session.
+  if(path==='/worker/beat'){
+   check(req.method==='POST',405)
+   let body=''
+   for await(const chunk of req.setEncoding('utf8')){body+=chunk;check(body.length<=1024,413)}
+   check(worker.beat(body,req.headers['x-getlive-signature']),403)
+   res.statusCode=204
+   return res.end()
+  }
   if(req.method==='POST'||path==='/v1/catalog')check(storageCached(),503)
   const bearer=req.headers.authorization?.match(/^Bearer ([a-f0-9-]+)$/)?.[1]
   const sessionId=bearer||req.headers.cookie?.match(/(?:^|; *)live=([a-f0-9-]+)/)?.[1]
