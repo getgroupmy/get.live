@@ -3,7 +3,10 @@
 name: getlive
 services:
   live:
-    build: .
+    build:
+      context: .
+      args:
+        DEBIAN_HOST: ${DEBIAN_HOST:-cdn-aws.deb.debian.org}
     image: getlive:nas
     init: true
     restart: unless-stopped
@@ -19,8 +22,8 @@ services:
       LIBRARY: /library
       NAS_ID: ${NAS_ID:?}
       WORKER_POOL: "1"
-      # Videos wait for a Mac. The NAS processor is too small to convert them.
-      LOCAL_ENCODE: ${LOCAL_ENCODE:-0}
+      # 1: the NAS converts videos itself, slowly. 0: videos wait for a Mac worker.
+      LOCAL_ENCODE: ${LOCAL_ENCODE:-1}
     volumes:
       - ${ROOT:?}/data:/data
       - ${SHARE:?}/imports:/library:ro

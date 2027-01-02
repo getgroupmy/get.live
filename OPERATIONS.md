@@ -34,7 +34,7 @@ For a database restore stop the supervisor and the live service. Verify the chos
 
 ## Running on the Synology
 
-GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The two M4 Macs still convert videos and reach the files over SMB. The M6 is no longer needed to serve the site. Set LOCAL_ENCODE=1 in /volume1/docker/getlive/env only if the NAS should convert videos when no Mac is free. It is slow at this. A video that fails twice is marked failed.
+GET.live and its Cloudflare tunnel can run in Container Manager on the NAS, with media as a local folder. The NAS converts videos itself, slowly, so no Mac needs the SMB login. To have videos wait for the M4 workers instead, run prepare with LOCAL_ENCODE=0 and keep those workers installed. A video that fails twice is then marked failed. Reserve the NAS address in the router. A second device using it makes GET.live drop out.
 
 Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never forwarded from the internet), and a DSM administrator with read and write access to GETLIVE and docker. On the M6, in ~/get.live:
 
@@ -43,7 +43,11 @@ Needs: Container Manager, SSH turned on in DSM (LAN or Tailscale only, never for
 
 prepare builds and tests the NAS copy without touching the live site. switch takes the site offline for a minute or two, copies the database, checks it, and returns to the M6 by itself if anything fails. The same tunnel is reused, so DNS does not change. back returns to the M6 later with the database as it was at the switch. Anything added after the switch stays only in the NAS copy and its backup.
 
-After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. To update GET.live, pull main on the M6 and run prepare again. Updates are no longer automatic.
+After the switch, do not run operations.sh install, recover or publish on the M6, or macbook.sh. They would start the M6 copy again. Updates are no longer automatic. To install the latest main, run this on any Mac that can reach the NAS and GitHub. It needs no files from the M6:
+
+    cd ~/get.live && bash update-nas.sh
+
+It backs up the database, builds the new version, and returns to the previous one if the new one does not answer. Settings, database and videos on the NAS are not replaced. NAS=user@192.168.68.25 selects another login.
 
 In DSM, Control Panel, Task Scheduler, add two tasks that run as root:
 
